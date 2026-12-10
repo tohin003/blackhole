@@ -1,16 +1,21 @@
 #!/bin/bash
 # Run by launchd every 30 minutes (and at login). Installs the iPhone app the first time (as soon as Xcode is signed
-# in and the iPhone is nearby), then renews it when its 7-day signing is about to run out:
-#   - within 30 hours of the end date, or already past it;
+# in and the iPhone is nearby), then renews it when its 7-day signing is about to run out. The iPhone app reminds
+# you 24 hours before its signing ends, so renewing at 48 hours means that reminder only fires after a day of failures:
+#   - within 48 hours of the end date, or already past it;
 #   - not more often than every 45 minutes after a failure;
 #   - when Xcode reused a cached profile last time (the date didn't move), right after the end date instead.
-# The work itself is scripts/renew.sh --reason auto. Logs go to ~/Library/Logs/Blackhole/renew.log.
+# The work itself is scripts/renew.sh --reason auto. BLACKHOLE_RENEW_STATE and --decide (print the decision, renew
+# nothing) are for testing. Logs go to ~/Library/Logs/Blackhole/renew.log.
 set -uo pipefail
+case "${1:-}" in
+  -h|--help) /usr/bin/awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
+esac
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-STATE="$HOME/.blackhole/renew/state.json"
+STATE="${BLACKHOLE_RENEW_STATE:-$HOME/.blackhole/renew/state.json}"
 # Switched off in Blackhole's menu (or the app's Mac tab): renew only when asked.
-[ -f "$HOME/.blackhole/renew/auto-off" ] && exit 0
+[ -f "$HOME/.blackhole/renew/auto-off" ] && [ "${1:-}" != "--decide" ] && exit 0
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 decision=$(/usr/bin/python3 -I - "$STATE" <<'PY'
@@ -39,13 +44,14 @@ if last and not state.get('lastSucceeded', True) and (now - last).total_seconds(
 elif state.get('expiryMoved') is False and hours_left > -0.05 and state.get('lastSucceeded'):
     # Xcode reused the cached profile last time: try again just after it ends.
     print('skip wait-for-end %.1f' % hours_left)
-elif hours_left <= 30:
+elif hours_left <= 48:
     print('renew %.1f' % hours_left)
 else:
     print('skip fine %.1f' % hours_left)
 PY
 )
 
+if [ "${1:-}" = "--decide" ]; then echo "$decision"; exit 0; fi
 case "$decision" in
   first-install)
     echo "$(/bin/date '+%Y-%m-%d %H:%M:%S') renew-check: not installed on the iPhone yet; trying the first install."
