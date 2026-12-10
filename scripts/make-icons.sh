@@ -1,10 +1,10 @@
 #!/bin/bash
-# Renders the app icons (iPhone light/dark/tinted and the Mac sizes) and docs/images/hubble.png from the shared
-# Hubble drawing code in Shared/Mascot, so the icon always matches the in-app mascot.
+# Draws the Blackhole mark (Tools/IconGen/main.swift) and writes the iPhone and Mac app icons, the menu bar
+# glyphs and docs/logo/icon-1024.png. Safe to run again: it overwrites the same files.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
-/bin/mkdir -p "$ROOT/build"
-/usr/bin/nice -n 10 /usr/bin/xcrun swiftc -parse-as-library -O "$ROOT"/Shared/Mascot/*.swift "$ROOT"/Shared/Terminal/*.swift "$ROOT"/Shared/Protocol/*.swift "$ROOT/Tools/IconGen/main.swift" \
-  -o "$ROOT/build/icongen"
-"$ROOT/build/icongen" "$ROOT"
+BUILD="$(/usr/bin/mktemp -d)"
+trap '/bin/rm -rf "$BUILD"' EXIT
+/usr/bin/nice -n 10 /usr/bin/xcrun swiftc -O "$ROOT/Tools/IconGen/main.swift" -o "$BUILD/icongen"
+"$BUILD/icongen" "$ROOT"

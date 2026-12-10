@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+  <title>Blackhole</title>
+  <!-- Same geometry as drawMark in Tools/IconGen/main.swift. Place it on the near-black field (#19181B to #080809). -->
+  <defs>
+    <!-- The light: warm white on the approaching side, easing into amber as it recedes. -->
+    <linearGradient id="light" gradientUnits="userSpaceOnUse" x1="80" y1="0" x2="920" y2="0">
+      <stop offset="0" stop-color="#FFF4E0"/>
+      <stop offset="0.3" stop-color="#FFF4E0"/>
+      <stop offset="0.78" stop-color="#FFB45A"/>
+      <stop offset="1" stop-color="#C88D47"/>
+    </linearGradient>
+    <filter id="glow" x="-25%" y="-25%" width="150%" height="150%">
+      <feFlood flood-color="#FFB45A" flood-opacity="0.55"/>
+      <feComposite in2="SourceAlpha" operator="in"/>
+      <feGaussianBlur stdDeviation="17"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <!-- Either side of the streak's axis: centre (500, 545), tilted 3.5 degrees up to the right. -->
+    <clipPath id="above"><polygon points="-498.13,606.05 1498.13,483.95 1437.09,-514.18 -559.18,-392.09"/></clipPath>
+    <clipPath id="below"><polygon points="-498.13,606.05 1498.13,483.95 1559.18,1482.09 -437.09,1604.18"/></clipPath>
+  </defs>
+
+  <!-- The disc's far side, bent over the top of the horizon: thickest at the top. -->
+  <path clip-path="url(#above)" fill="url(#light)" fill-rule="evenodd" d="
+    M233 515A267 267 0 1 0 767 515A267 267 0 1 0 233 515Z
+    M243 541A257 257 0 1 0 757 541A257 257 0 1 0 243 541Z"/>
+  <!-- ...and under it: a third of the weight, dimmer. -->
+  <path clip-path="url(#below)" fill="url(#light)" fill-rule="evenodd" opacity="0.6" d="
+    M266 515A234 234 0 1 0 734 515A234 234 0 1 0 266 515Z
+    M270 507A230 230 0 1 0 730 507A230 230 0 1 0 270 507Z"/>
+  <!-- The horizon and its photon ring. -->
+  <circle cx="500" cy="515" r="197.5" fill="#000"/>
+  <circle cx="500" cy="515" r="197.5" fill="none" stroke="url(#light)" stroke-width="15" filter="url(#glow)"/>
+  <!-- In front: the near side of the disc, one streak of light, fine at both tips. -->
+  <path fill="url(#light)" d="M90.76 570.03C272.97 526.83 723.13 499.29 909.24 519.97
+    C727.52 571.16 277.36 598.69 90.76 570.03Z"/>
+</svg>
