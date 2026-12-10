@@ -119,9 +119,6 @@ struct ScreenLayoutHarness: View {
     var body: some View {
         let _ = RenderCount.tick("tab")
         TabView(selection: $section) {
-            Tab("Sessions", systemImage: "bubble.left.and.text.bubble.right", value: 0) {
-                Text("Sessions")
-            }
             Tab("Screen", systemImage: "display", value: 1) {
                 NavigationStack {
                     ScreenStage(landscape: landscape, aspectRatio: display.aspectRatio, zoomed: zoomed, controls: controls,
@@ -162,7 +159,7 @@ struct ScreenLayoutHarness: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Agent Hub records your Mac's screen while you watch it here, and stops when you leave or turn it off.")
+            Text("Blackhole records your Mac's screen while you watch it here, and stops when you leave or turn it off.")
         }
         .sheet(isPresented: $showingKeyboard) {
             MacKeyboardSheet(displayId: displayId)
@@ -269,10 +266,10 @@ struct ScreenLayoutHarness: View {
         }
     }
 
-    /// What the picture sent, and a way out of the tab while its bar is hidden (as a notification would take you).
+    /// What the picture sent, and a way out of the tab while its bar is hidden (as a pairing link would take you).
     private var readoutStrip: some View {
         HStack(spacing: 8) {
-            Button("Leave Screen Tab") { section = 0 }
+            Button("Leave Screen Tab") { section = 2 }
             Button("Mac Switches") { macSwitchesByItself() }
                 .accessibilityIdentifier("macSwitch")
             Button("Reset Options") {

@@ -1,9 +1,9 @@
 #!/bin/bash
-# One-time setup of Agent Hub on this Mac and your iPhone:
-#   1. tmux (the terminal sessions), via Homebrew, if missing
+# One-time setup of Blackhole on this Mac and your iPhone:
+#   1. xcodegen, via Homebrew, if missing
 #   2. Config/Local.xcconfig: your team and bundle ID prefix, this Mac's tailnet name, the pairing token
 #                                                                                      (scripts/configure.sh)
-#   3. the app icons from the mascot, with your agents' logos once the hub has read them (scripts/make-icons.sh)
+#   3. the app icons                                                                  (scripts/make-icons.sh)
 #   4. the Mac hub in the menu bar, started at login, and the renewal check          (scripts/install-mac.sh)
 #   5. the iPhone app, built, signed with your Personal Team and installed           (scripts/renew.sh --from-tree)
 #
@@ -26,7 +26,6 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-command -v tmux >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install tmux
 command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
 "$ROOT/scripts/configure.sh" ${team_args[@]+"${team_args[@]}"}
 "$ROOT/scripts/make-icons.sh"
@@ -35,5 +34,5 @@ if [ "$phone" -eq 1 ]; then
   "$ROOT/scripts/renew.sh" --from-tree --reason manual
 fi
 echo
-echo "Agent Hub is set up. On the iPhone, open Agent Hub; it connects to this Mac over Tailscale."
+echo "Blackhole is set up. On the iPhone, open Blackhole; it connects to this Mac over Tailscale."
 echo "If iOS says the developer isn't trusted: Settings › General › VPN & Device Management › your Apple ID › Trust."

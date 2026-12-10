@@ -44,7 +44,7 @@ struct RenewalSection: View {
                         Label(renewal.running ? "Renewing…" : "Renew Now", systemImage: "arrow.triangle.2.circlepath")
                     }
                     .disabled(renewal.running)
-                    .help("Build Agent Hub and install it on your iPhone now. It needs the iPhone nearby and Xcode signed in.")
+                    .help("Build Blackhole and install it on your iPhone now. It needs the iPhone nearby and Xcode signed in.")
                     Toggle("Renew Automatically", isOn: Binding(get: { renewal.autoRenew ?? true }, set: { on in
                         RenewalState.setAutomatic(on)
                         hub.refreshRenewal()
@@ -96,7 +96,7 @@ enum RenewalWords {
         return expires.timeIntervalSince(now) <= 86_400
     }
 
-    /// The menu bar's text next to the blob: only when it needs you.
+    /// The menu bar's text next to the icon: only when it needs you.
     static func badge(_ renewal: RenewalInfo?, now: Date = .now) -> String? {
         guard let renewal else { return nil }
         if renewal.running { return "Renewing…" }
@@ -173,7 +173,7 @@ enum PhoneReach: Equatable {
     var isProblem: Bool { self == .unreachable }
 
     static func check() async -> PhoneReach {
-        let file = FileManager.default.temporaryDirectory.appending(path: "agenthub-devices-\(UUID().uuidString).json")
+        let file = FileManager.default.temporaryDirectory.appending(path: "blackhole-devices-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: file) }
         var environment = ProcessInfo.processInfo.environment
         environment["DEVELOPER_DIR"] = "/Applications/Xcode.app/Contents/Developer"

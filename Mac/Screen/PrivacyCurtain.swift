@@ -11,7 +11,7 @@ import SwiftUI
 /// the apps under it keep drawing (macOS doesn't count it as covering them), the display stays awake, and the hub's
 /// clicks and keys pass. At the Mac, any key or click asks for Touch ID (or an Apple Watch) or the account password,
 /// which takes it down; for Touch ID the hub comes to the front meanwhile, then hands the Mac back. It never outlives
-/// the hub: quitting or restarting Agent Hub takes it down too.
+/// the hub: quitting or restarting Blackhole takes it down too.
 ///
 /// While it's up the displays' output is black as well (`PrivacyShade`), apart from while someone at the Mac unlocks:
 /// macOS doesn't keep even this window over a display while it slides from one Space to another, so each switch
@@ -61,13 +61,13 @@ final class PrivacyCurtain {
         guard !isOn else { return }
         guard InputInjector.trusted else {
             throw WireError(code: "accessibility",
-                            message: "Allow Agent Hub in System Settings › Privacy & Security › Accessibility to use the privacy screen.")
+                            message: "Allow Blackhole in System Settings › Privacy & Security › Accessibility to use the privacy screen.")
         }
         let tap = CurtainTap(onWake: { [weak self] in Task { @MainActor [weak self] in self?.beginUnlocking() } },
                              onKey: { [weak self] key in Task { @MainActor [weak self] in self?.typed(key) } })
         guard tap.start() else {
             throw WireError(code: "accessibility",
-                            message: "macOS didn't let Agent Hub hold the Mac's mouse and keyboard. Check Accessibility in System Settings.")
+                            message: "macOS didn't let Blackhole hold the Mac's mouse and keyboard. Check Accessibility in System Settings.")
         }
         self.tap = tap
         isOn = true
@@ -77,7 +77,7 @@ final class PrivacyCurtain {
         shade.curtainUp(at: .now)
         if IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
                                        IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                                       "Agent Hub's privacy screen is up: the phone is using this Mac" as CFString,
+                                       "Blackhole's privacy screen is up: the phone is using this Mac" as CFString,
                                        &awake) != kIOReturnSuccess {
             awake = 0
             Log.warn("privacy screen: couldn't keep the display awake")
@@ -368,7 +368,7 @@ final class PrivacyCurtain {
         RunLoop.main.add(timer, forMode: .common)
         monitor = timer
         let blackout = shade.blackout
-        let dog = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "agenthub.privacy-watchdog"))
+        let dog = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "blackhole.privacy-watchdog"))
         dog.schedule(deadline: .now() + 0.5, repeating: 0.5)
         dog.setEventHandler { blackout.watchdog(at: .now) }
         dog.resume()
@@ -459,7 +459,7 @@ final class CurtainTap: @unchecked Sendable {
             ready.signal()
             CFRunLoopRun()
         }
-        thread.name = "Agent Hub privacy screen"
+        thread.name = "Blackhole privacy screen"
         thread.qualityOfService = .userInteractive
         thread.start()
         ready.wait()
@@ -591,7 +591,8 @@ private struct CurtainView: View {
         ZStack {
             Color.black
             VStack(spacing: 30) {
-                BlobView(mood: model.unlocking && unlockHere ? .attention : .working, animated: false)
+                Image(nsImage: MenuBarIcon.image)
+                    .resizable()
                     .frame(width: 168, height: 168)
                 VStack(spacing: 12) {
                     Text("\(model.name) is using this Mac remotely.")

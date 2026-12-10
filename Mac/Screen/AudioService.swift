@@ -34,12 +34,12 @@ final class AudioService {
     /// connection's UDP session is up, else the best AAC the phone asked for (`ask`; nil from older phones: AAC-LC).
     func listen(client: ClientConnection, ask: ScreenAudioParams? = nil) async throws -> MacAudioFormat {
         guard enabled else {
-            throw WireError(code: "screen_off", message: "The live screen is turned off in Agent Hub.")
+            throw WireError(code: "screen_off", message: "The live screen is turned off in Blackhole.")
         }
         guard ScreenService.screenRecordingAllowed else {
             ScreenService.requestScreenRecording()
             throw WireError(code: "screen_recording",
-                            message: "Allow Agent Hub in System Settings › Privacy & Security › Screen & System Audio Recording, then try again.")
+                            message: "Allow Blackhole in System Settings › Privacy & Security › Screen & System Audio Recording, then try again.")
         }
         if let session = client.udp {
             listeners[client.id] = nil

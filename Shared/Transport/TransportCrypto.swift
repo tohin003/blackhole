@@ -16,7 +16,7 @@ nonisolated public struct TransportKeys: Sendable {
     public init?(sessionID: UInt32, sessionKey: Data) {
         guard sessionID != 0, sessionKey.count == 32 else { return nil }
         let master = SymmetricKey(data: sessionKey)
-        let salt = Data("agenthub.transport.v1".utf8)
+        let salt = Data("blackhole.transport.v1".utf8)
         self.sessionID = sessionID
         hubToPhone = HKDF<SHA256>.deriveKey(inputKeyMaterial: master, salt: salt, info: Data("hub to phone".utf8),
                                             outputByteCount: 32)

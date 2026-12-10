@@ -25,7 +25,7 @@ final class AudioStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
     /// Which encodings the phones listening need, and where Opus frames go.
     let outputs: AudioOutputs
     private var stream: SCStream?
-    private let queue = DispatchQueue(label: "agenthub.sound", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "blackhole.sound", qos: .userInitiated)
     // Used on `queue` only:
     private var encoders: [String: (encoder: MacAudioEncoder, clock: SampleClock, packets: Int)] = [:]
     private var opus: OpusAudioEncoder?

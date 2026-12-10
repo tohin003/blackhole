@@ -8,7 +8,7 @@ import Foundation
 /// DERP, from its profile) and follows the measured jitter. Sound always goes ahead of pictures on the hub, and
 /// nothing here waits for the main thread.
 nonisolated final class OpusPlayback: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "agenthub.sound.opus", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "blackhole.sound.opus", qos: .userInteractive)
     private let output: SoundOutput
     // Used on `queue` only:
     private let decoder: OpusAudioDecoder

@@ -56,7 +56,7 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     /// The display's size and place on the desktop, in points, for the region a frame shows.
     private var displayPoints = CGSize.zero
     private var displayOrigin = CGPoint.zero
-    private let queue = DispatchQueue(label: "agenthub.screen", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "blackhole.screen", qos: .userInitiated)
     private let context = CIContext(options: [.useSoftwareRenderer: false])
     private var quality: Double = 0.6
     private var sequence: UInt32 = 0

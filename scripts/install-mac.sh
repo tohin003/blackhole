@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the Mac hub ("Agent Hub" in the menu bar), puts it in ~/Applications, and starts it at every login with a
+# Builds the Mac hub ("Blackhole" in the menu bar), puts it in ~/Applications, and starts it at every login with a
 # LaunchAgent. Also installs the renewal LaunchAgent that keeps the iPhone app signed.
 #
 #   scripts/install-mac.sh            build, install, (re)start
@@ -8,14 +8,14 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APPS="$HOME/Applications"
-APP="$APPS/Agent Hub.app"
+APP="$APPS/Blackhole.app"
 AGENTS="$HOME/Library/LaunchAgents"
 # Your bundle ID prefix (Config/Local.xcconfig, else the shared default) names the login items.
-PREFIX=$(/usr/bin/sed -n 's/^AGENTHUB_BUNDLE_PREFIX *= *\([A-Za-z0-9.-]*\).*/\1/p' "$ROOT/Config/Local.xcconfig" "$ROOT/Config/Base.xcconfig" 2>/dev/null | /usr/bin/head -1)
-HUB_LABEL="${PREFIX:-io.github.agenthub}.AgentHubMac"
-RENEW_LABEL="${PREFIX:-io.github.agenthub}.AgentHub.renew"
+PREFIX=$(/usr/bin/sed -n 's/^BLACKHOLE_BUNDLE_PREFIX *= *\([A-Za-z0-9.-]*\).*/\1/p' "$ROOT/Config/Local.xcconfig" "$ROOT/Config/Base.xcconfig" 2>/dev/null | /usr/bin/head -1)
+HUB_LABEL="${PREFIX:-io.github.blackhole}.BlackholeMac"
+RENEW_LABEL="${PREFIX:-io.github.blackhole}.Blackhole.renew"
 DOMAIN="gui/$(/usr/bin/id -u)"
-LOGS="$HOME/Library/Logs/AgentHub"
+LOGS="$HOME/Library/Logs/Blackhole"
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 build=1
@@ -31,25 +31,24 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-command -v tmux >/dev/null || { say "tmux is missing: brew install tmux"; exit 69; }
 [ -f "$ROOT/Config/Local.xcconfig" ] || "$ROOT/scripts/configure.sh"
 
 if [ "$build" -eq 1 ]; then
   say "building the Mac hub (low priority, two jobs)..."
   (cd "$ROOT" && xcodegen generate --quiet)
-  if ! (cd "$ROOT" && /usr/bin/nice -n 15 xcodebuild -project AgentHub.xcodeproj -scheme AgentHubMac -configuration Release \
+  if ! (cd "$ROOT" && /usr/bin/nice -n 15 xcodebuild -project Blackhole.xcodeproj -scheme BlackholeMac -configuration Release \
         -derivedDataPath build/dd -jobs 2 -allowProvisioningUpdates build > "$ROOT/build/mac-build.log" 2>&1); then
     /usr/bin/grep -E "error:" "$ROOT/build/mac-build.log" | /usr/bin/head -10
     say "the build failed; see build/mac-build.log"
     exit 1
   fi
 fi
-built="$ROOT/build/dd/Build/Products/Release/Agent Hub.app"
+built="$ROOT/build/dd/Build/Products/Release/Blackhole.app"
 [ -d "$built" ] || { say "no build at $built"; exit 66; }
 
 # Stop the running hub, swap the app in, start it again.
 /bin/launchctl bootout "$DOMAIN/$HUB_LABEL" >/dev/null 2>&1 || true
-/usr/bin/pkill -f "Agent Hub.app/Contents/MacOS/Agent Hub" >/dev/null 2>&1 || true
+/usr/bin/pkill -f "Blackhole.app/Contents/MacOS/Blackhole" >/dev/null 2>&1 || true
 /bin/mkdir -p "$APPS" "$AGENTS" "$LOGS"
 /bin/rm -rf "$APP.new"
 /usr/bin/ditto "$built" "$APP.new"
@@ -76,7 +75,7 @@ EOF
 
 write_agent "$HUB_LABEL" "	<key>ProgramArguments</key>
 	<array>
-		<string>$APP/Contents/MacOS/Agent Hub</string>
+		<string>$APP/Contents/MacOS/Blackhole</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
@@ -125,5 +124,5 @@ write_agent "$RENEW_LABEL" "	<key>ProgramArguments</key>
 /bin/launchctl bootstrap "$DOMAIN" "$AGENTS/$HUB_LABEL.plist"
 /bin/launchctl bootstrap "$DOMAIN" "$AGENTS/$RENEW_LABEL.plist"
 say "started the hub and the renewal check (every 30 minutes)."
-say "first time only, on the Mac: allow Agent Hub in System Settings › Privacy & Security › Screen & System Audio Recording"
+say "first time only, on the Mac: allow Blackhole in System Settings › Privacy & Security › Screen & System Audio Recording"
 say "and Accessibility (the Mac tab in the iPhone app has buttons that ask)."

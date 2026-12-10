@@ -14,7 +14,7 @@ final class HubServer {
     private(set) var boundHosts: [String] = []
 
     init(port: Int, token: String, tailnet: TailnetGuard) {
-        self.port = NWEndpoint.Port(rawValue: UInt16(port)) ?? 7860
+        self.port = NWEndpoint.Port(rawValue: UInt16(port)) ?? 7870
         self.token = token
         self.tailnet = tailnet
     }

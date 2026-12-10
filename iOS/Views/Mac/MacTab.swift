@@ -1,14 +1,9 @@
 import SwiftUI
 
-/// Your Mac: the connection, what macOS still needs to allow, your agent accounts and their past conversations,
-/// this app's signing, and alerts while the app is closed.
+/// Your Mac: the connection, what macOS still needs to allow, and this app's signing.
 struct MacTab: View {
     @Environment(HubStore.self) private var store
-    @AppStorage(AlertStyle.key) private var alertStyleRaw = AlertStyle.chime.rawValue
-    @AppStorage(LiveActivityController.enabledKey) private var liveActivity = true
-    @AppStorage(BackgroundKeeper.key) private var stayConnected = false
     @State private var showingPairing = false
-    @State private var ntfy = ""
     @State private var renewing = false
 
     var body: some View {
@@ -20,14 +15,10 @@ struct MacTab: View {
                     MacLevelsSection(title: "Sound & Brightness", displayId: nil)
                 }
                 permissions
-                accounts
                 signing
-                alertStyle
-                alerts
-                about
             }
             .navigationTitle("Mac")
-            .refreshable { await store.refreshSessions() }
+            .refreshable { await store.refreshHub() }
             .sheet(isPresented: $showingPairing) { PairingSheet() }
             .task { await store.refreshHub() }
         }
@@ -35,19 +26,14 @@ struct MacTab: View {
 
     private var header: some View {
         Section {
-            HStack(spacing: 16) {
-                BlobTouchView(mood: store.isConnected ? (store.waitingCount > 0 ? .attention : .idle) : .sleeping,
-                              logos: Account.orbitLogos(store.accounts))
-                    .frame(width: 76, height: 76)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(store.macName).font(.title3.bold())
-                    Text(store.isConnected ? "Connected" : (store.connectionError ?? "Not connected"))
-                        .font(.subheadline)
-                        .foregroundStyle(store.isConnected ? .green : .secondary)
-                        .lineLimit(3)
-                    if let hub = store.hub {
-                        Text("Agent Hub \(hub.version) · \(hub.user)").font(.footnote).foregroundStyle(.secondary)
-                    }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(store.macName).font(.title3.bold())
+                Text(store.isConnected ? "Connected" : (store.connectionError ?? "Not connected"))
+                    .font(.subheadline)
+                    .foregroundStyle(store.isConnected ? .green : .secondary)
+                    .lineLimit(3)
+                if let hub = store.hub {
+                    Text("Blackhole \(hub.version) · \(hub.user)").font(.footnote).foregroundStyle(.secondary)
                 }
             }
             .padding(.vertical, 6)
@@ -90,51 +76,20 @@ struct MacTab: View {
             } header: {
                 Text("Screen")
             } footer: {
-                Text("Turn it off and Agent Hub stops recording your Mac's screen for every phone, until it's turned on again.")
+                Text("Turn it off and Blackhole stops recording your Mac's screen for every phone, until it's turned on again.")
             }
             Section {
                 PermissionRow(title: "Screen Recording", detail: "Live screen", allowed: hub.screenRecording) {
                     Task { await request("screen") }
                 }
-                PermissionRow(title: "Accessibility", detail: "Taps, typing and full-screen windows", allowed: hub.accessibility) {
+                PermissionRow(title: "Accessibility", detail: "Taps, typing and the privacy screen", allowed: hub.accessibility) {
                     Task { await request("accessibility") }
                 }
-                LabeledContent("Terminal sessions", value: hub.tmuxPath == nil ? "tmux missing" : "Ready")
             } header: {
                 Text("On the Mac")
             } footer: {
                 Text("macOS asks on the Mac. You can answer from the Screen tab: tap the switch in System Settings.")
             }
-        }
-    }
-
-    private var accounts: some View {
-        Section {
-            ForEach(store.accounts) { account in
-                NavigationLink {
-                    HistoryList(account: account, onPick: nil)
-                } label: {
-                    HStack(spacing: 12) {
-                        ProviderGlyph(account: account, provider: account.provider, size: 34)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(account.name)
-                            Text(account.command.isEmpty ? "Shell" : account.command)
-                                .font(.footnote.monospaced())
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        let running = store.sessions.count(where: { $0.accountId == account.id && $0.state != .ended })
-                        if running > 0 {
-                            Text("\(running) running").font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .disabled(account.provider == .shell)
-            }
-        } header: {
-            Text("Accounts")
-        } footer: {
-            Text("Each account runs exactly as you'd type it in Terminal, with its own sign-in. Add or rename them in ~/.agenthub/config.json on the Mac.")
         }
     }
 
@@ -178,103 +133,6 @@ struct MacTab: View {
             Text("Signing")
         } footer: {
             Text("Signed with your own Apple ID, so each install lasts 7 days. The Mac renews it on its own before it runs out, whenever this iPhone is nearby on the same Wi-Fi or plugged in.")
-        }
-    }
-
-    /// How a session that needs you gets your attention: a picker of styles, each tried as it's chosen.
-    @ViewBuilder private var alertStyle: some View {
-        Section {
-            ForEach(AlertStyle.allCases) { style in
-                Button {
-                    alertStyleRaw = style.rawValue
-                    AttentionNotifier.shared.test(style: style, store: store)
-                } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: style.symbol)
-                            .font(.title3)
-                            .foregroundStyle(.tint)
-                            .frame(width: 30)
-                            .symbolEffect(.bounce, value: alertStyleRaw == style.rawValue)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(style.title)
-                            Text(style.detail).font(.footnote).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if alertStyleRaw == style.rawValue {
-                            Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(.tint)
-                        }
-                    }
-                    .contentShape(.rect)
-                    .frame(minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(alertStyleRaw == style.rawValue ? .isSelected : [])
-            }
-        } header: {
-            Text("When a Session Needs You")
-        } footer: {
-            Text("In the app: a banner at the top. Outside it: a notification with the agent's own answers as buttons, after Face ID. Choosing a style plays it.")
-        }
-        Section {
-            Toggle(isOn: $liveActivity) {
-                Label {
-                    Text("Live Activity")
-                    Text("The session that needs you on the Lock Screen and in the Dynamic Island")
-                } icon: {
-                    Image(systemName: "inset.filled.capsule")
-                }
-            }
-            .onChange(of: liveActivity) { _, on in
-                if on {
-                    LiveActivityController.shared.update(sessions: store.sessions, accounts: store.accounts, macName: store.macName)
-                } else {
-                    LiveActivityController.shared.end(immediately: true)
-                }
-            }
-            Toggle(isOn: $stayConnected) {
-                Label {
-                    Text("Stay Connected")
-                    Text("Keeps Agent Hub running after you leave it, so alerts and the island stay live. Uses more battery.")
-                } icon: {
-                    Image(systemName: "antenna.radiowaves.left.and.right")
-                }
-            }
-        } header: {
-            Text("Lock Screen and Dynamic Island")
-        } footer: {
-            Text("A free Apple ID can't use Apple's push service, so iOS lets Agent Hub update the island while it's running: open, for half a minute after you leave it, or always with Stay Connected. Force-quitting it stops this; ntfy still alerts you.")
-        }
-    }
-
-    private var alerts: some View {
-        Section {
-            TextField("https://ntfy.sh/your-private-topic", text: $ntfy)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-            Button("Save", systemImage: "bell.badge") {
-                Task {
-                    await store.perform {
-                        let _: OKResult = try await store.client.request("mac.ntfy", ["url": ntfy])
-                    }
-                    store.toast = ToastEvent(message: ntfy.isEmpty ? "Alerts turned off." : "Alerts go to your ntfy topic.", level: "info")
-                }
-            }
-        } header: {
-            Text("Alerts While the App Is Closed")
-        } footer: {
-            Text("A free Apple ID can't receive push notifications. With the ntfy app subscribed to a private topic, your Mac alerts you when a session needs you and no phone is connected. Leave empty to turn off.")
-        }
-    }
-
-    private var about: some View {
-        Section {
-            HStack(alignment: .top, spacing: 12) {
-                BlobView(mood: .happy, logos: Account.orbitLogos(store.accounts)).frame(width: 64, height: 64)
-                Text("Agent Hub's mascot is a Starlight blob from bloub (MIT), an open-source avatar engine. Around it fly the agents it looks after, with the logos their own CLIs draw.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
         }
     }
 
@@ -343,7 +201,7 @@ struct PairingSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("agenthub://pair?…", text: $link, axis: .vertical)
+                    TextField("blackhole://pair?…", text: $link, axis: .vertical)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .lineLimit(2...5)
@@ -351,7 +209,7 @@ struct PairingSheet: View {
                         link = strings.first ?? ""
                     }
                 } footer: {
-                    Text("On the Mac, open Agent Hub in the menu bar and choose Copy Pairing Link. With Universal Clipboard, paste it here.")
+                    Text("On the Mac, open Blackhole in the menu bar and choose Copy Pairing Link. With Universal Clipboard, paste it here.")
                 }
             }
             .navigationTitle("Pair With Your Mac")

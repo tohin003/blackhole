@@ -17,7 +17,7 @@ nonisolated final class SoundOutput: @unchecked Sendable {
     /// For route-change notifications.
     var audioEngine: AVAudioEngine { engine }
 
-    private let queue = DispatchQueue(label: "agenthub.sound.output", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "blackhole.sound.output", qos: .userInteractive)
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let varispeed = AVAudioUnitVarispeed()

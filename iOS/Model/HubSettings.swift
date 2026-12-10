@@ -14,11 +14,11 @@ struct HubSettings: Equatable {
     static func load() -> HubSettings {
         let bundle = Bundle.main
         let defaults = UserDefaults.standard
-        let builtHosts = (bundle.object(forInfoDictionaryKey: "AgentHubHosts") as? String ?? "")
+        let builtHosts = (bundle.object(forInfoDictionaryKey: "BlackholeHosts") as? String ?? "")
             .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty && !$0.contains("$(") }
-        let builtPort = Int(bundle.object(forInfoDictionaryKey: "AgentHubPort") as? String ?? "") ?? WireProtocol.defaultPort
-        let builtToken = (bundle.object(forInfoDictionaryKey: "AgentHubToken") as? String ?? "").trimmingCharacters(in: .whitespaces)
-        let builtName = bundle.object(forInfoDictionaryKey: "AgentHubMacName") as? String ?? "Mac"
+        let builtPort = Int(bundle.object(forInfoDictionaryKey: "BlackholePort") as? String ?? "") ?? WireProtocol.defaultPort
+        let builtToken = (bundle.object(forInfoDictionaryKey: "BlackholeToken") as? String ?? "").trimmingCharacters(in: .whitespaces)
+        let builtName = bundle.object(forInfoDictionaryKey: "BlackholeMacName") as? String ?? "Mac"
 
         let savedHosts = defaults.stringArray(forKey: "hub.hosts")
         let savedPort = defaults.integer(forKey: "hub.port")
@@ -43,9 +43,9 @@ struct HubSettings: Equatable {
         Keychain.write("hub.token", token)
     }
 
-    /// Reads agenthub://pair?hosts=a,b&port=7860&token=…&name=…
+    /// Reads blackhole://pair?hosts=a,b&port=7870&token=…&name=…
     static func fromPairingLink(_ url: URL) -> HubSettings? {
-        guard url.scheme == "agenthub", url.host == "pair",
+        guard url.scheme == "blackhole", url.host == "pair",
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
         func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
         let hosts = (value("hosts") ?? "").split(separator: ",").map(String.init).filter { !$0.isEmpty }
@@ -57,7 +57,7 @@ struct HubSettings: Equatable {
 
 /// The token lives in the Keychain, never in UserDefaults.
 enum Keychain {
-    private static let service = Bundle.main.bundleIdentifier ?? "AgentHub"
+    private static let service = Bundle.main.bundleIdentifier ?? "Blackhole"
 
     static func read(_ account: String) -> String? {
         let query: [String: Any] = [

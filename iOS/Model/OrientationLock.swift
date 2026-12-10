@@ -1,6 +1,6 @@
 import UIKit
 
-/// Which way the app may turn. Agent Hub stands upright everywhere; the Screen tab can lay it on its side while it's
+/// Which way the app may turn. Blackhole stands upright everywhere; the Screen tab can lay it on its side while it's
 /// shown, so the Mac's picture fills the height, and then either landscape direction follows the phone. The app
 /// delegate hands iOS the mask. Leaving the Screen tab, or the app, stands it upright again.
 final class OrientationLock {

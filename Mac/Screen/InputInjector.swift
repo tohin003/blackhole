@@ -2,7 +2,7 @@ import AppKit
 import CoreGraphics
 
 /// Turns the phone's taps, drags, scrolls and typing into mouse and keyboard events on the Mac.
-/// Needs Accessibility permission for Agent Hub (System Settings › Privacy & Security › Accessibility).
+/// Needs Accessibility permission for Blackhole (System Settings › Privacy & Security › Accessibility).
 enum InputInjector {
     private static let source = CGEventSource(stateID: .hidSystemState)
 
@@ -48,7 +48,7 @@ enum InputInjector {
 
     static func perform(_ input: ScreenInputParams) throws {
         guard trusted else {
-            throw WireError(code: "accessibility", message: "Allow Agent Hub in System Settings › Privacy & Security › Accessibility to control the Mac.")
+            throw WireError(code: "accessibility", message: "Allow Blackhole in System Settings › Privacy & Security › Accessibility to control the Mac.")
         }
         let display = CGDirectDisplayID(input.displayId)
         let flags = modifierFlags(input.modifiers ?? [])

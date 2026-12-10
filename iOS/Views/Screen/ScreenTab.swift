@@ -69,7 +69,7 @@ struct ScreenTab: View {
             Button("Turn On") { Task { await turnOn() } }
             Button("Cancel", role: .cancel) { afterTurningOn = nil }
         } message: {
-            Text("Agent Hub records your Mac's screen while you watch it here, and stops when you leave or turn it off.")
+            Text("Blackhole records your Mac's screen while you watch it here, and stops when you leave or turn it off.")
         }
         .sheet(isPresented: $showingKeyboard) {
             if let display {
@@ -133,7 +133,7 @@ struct ScreenTab: View {
             ContentUnavailableView {
                 Label("Live Screen Is Off", systemImage: "video.slash")
             } description: {
-                Text("Agent Hub isn't recording your Mac's screen. Turn it on to see it and tap on it from here.")
+                Text("Blackhole isn't recording your Mac's screen. Turn it on to see it and tap on it from here.")
             } actions: {
                 Button {
                     Task { await turnOn() }

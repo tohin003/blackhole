@@ -1,10 +1,10 @@
 import Foundation
 
-/// A small append-only log in ~/Library/Logs/AgentHub/hub.log. It never records the pairing token.
+/// A small append-only log in ~/Library/Logs/Blackhole/hub.log. It never records the pairing token.
 enum Log {
-    private static let queue = DispatchQueue(label: "agenthub.log")
+    private static let queue = DispatchQueue(label: "blackhole.log")
     private static let url: URL = {
-        let dir = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/AgentHub")
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Blackhole")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appending(path: "hub.log")
     }()

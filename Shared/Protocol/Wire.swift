@@ -3,7 +3,7 @@ import Foundation
 /// Version of the phone-to-Mac protocol. The hub refuses clients with a different major version.
 nonisolated public enum WireProtocol {
     public static let version = 1
-    public static let defaultPort = 7860
+    public static let defaultPort = 7870
     /// Header the phone sends on the WebSocket upgrade: `Authorization: Bearer <token>`.
     public static let authorizationHeader = "Authorization"
 }
@@ -58,35 +58,6 @@ nonisolated public struct WireError: Codable, Sendable, Error, Hashable, Localiz
 /// Method names, so both sides spell them the same way.
 nonisolated public enum Method {
     public static let hello = "hello"
-    public static let sessionsList = "sessions.list"
-    public static let sessionCreate = "session.create"
-    public static let sessionKill = "session.kill"
-    public static let sessionRemove = "session.remove"
-    public static let sessionRename = "session.rename"
-    public static let sessionSend = "session.send"
-    public static let sessionKeys = "session.keys"
-    public static let sessionAnswer = "session.answer"
-    public static let sessionSubscribe = "session.subscribe"
-    public static let sessionUnsubscribe = "session.unsubscribe"
-    public static let sessionPage = "session.page"
-    public static let sessionTool = "session.tool"
-    public static let sessionSubagent = "session.subagent"
-    public static let sessionTaskOutput = "session.taskOutput"
-    public static let sessionWindow = "session.window"
-    /// Takes over a session still waiting in a terminal tab for its turn to end, now (`SessionRef`).
-    public static let sessionTakeOverNow = "session.takeOverNow"
-    public static let sessionScrollback = "session.scrollback"
-    public static let sessionUpload = "session.upload"
-    public static let sessionModel = "session.model"
-    public static let sessionAnswerText = "session.answerText"
-    public static let accountUsage = "account.usage"
-    public static let accountModels = "account.models"
-    public static let accountCommands = "account.commands"
-    public static let historyList = "history.list"
-    public static let historyTimeline = "history.timeline"
-    public static let fsList = "fs.list"
-    public static let fsMkdir = "fs.mkdir"
-    public static let fsRoots = "fs.roots"
     public static let screenDisplays = "screen.displays"
     public static let screenInput = "screen.input"
     public static let screenSpace = "screen.space"
@@ -113,14 +84,7 @@ nonisolated public enum Method {
 
 /// Event names pushed by the hub.
 nonisolated public enum Event {
-    public static let sessions = "sessions"
-    public static let sessionUpdated = "session.updated"
-    public static let sessionRemoved = "session.removed"
-    public static let timeline = "timeline"
-    public static let tasks = "tasks"
-    public static let terminal = "terminal"
     public static let hub = "hub"
-    public static let accounts = "accounts"
     public static let toast = "toast"
     /// To a phone watching video, on its screen connection: the frame rate the stream runs at now (`ScreenStreamInfo`).
     public static let screenStream = "screen.stream"

@@ -1,0 +1,4 @@
+# Checks for ~/.agents/modules/verify/verify. One build at a time: this is an 8 GB Mac.
+xcodegen generate --quiet
+bash -o pipefail -c "nice -n 15 xcodebuild -project Blackhole.xcodeproj -scheme BlackholeMac -derivedDataPath build/dd -jobs 2 test 2>&1 | tail -30"
+bash -o pipefail -c "nice -n 15 xcodebuild -project Blackhole.xcodeproj -scheme Blackhole -destination 'generic/platform=iOS Simulator' -derivedDataPath build/ios-sim -jobs 2 CODE_SIGNING_ALLOWED=NO build 2>&1 | tail -15"

@@ -93,10 +93,7 @@ enum Shell {
     /// Finds an executable in the usual places, without relying on the GUI app's minimal PATH.
     static func which(_ name: String) -> String? {
         let home = NSHomeDirectory()
-        let candidates = [
-            "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "\(home)/.local/bin", "\(home)/.bun/bin",
-            "\(home)/.opencode/bin", "\(home)/.cargo/bin",
-        ]
+        let candidates = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "\(home)/.local/bin"]
         for dir in candidates {
             let path = "\(dir)/\(name)"
             if FileManager.default.isExecutableFile(atPath: path) { return path }

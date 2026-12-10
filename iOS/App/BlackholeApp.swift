@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct AgentHubApp: App {
+struct BlackholeApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var store = HubStore()
 
@@ -24,6 +24,13 @@ struct AgentHubApp: App {
     private var root: some View {
         RootView()
             .environment(store)
-            .onAppear { appDelegate.store = store }
+    }
+}
+
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    /// Upright, except while the Screen tab is laid on its side (`OrientationLock`).
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        OrientationLock.shared.supported
     }
 }

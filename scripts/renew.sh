@@ -1,22 +1,22 @@
 #!/bin/bash
-# Builds Agent Hub for iPhone, signs it with your Personal Team and installs it on your iPhone. A free Apple ID's
+# Builds Blackhole for iPhone, signs it with your Personal Team and installs it on your iPhone. A free Apple ID's
 # signing lasts 7 days; building again with -allowProvisioningUpdates renews it, and installing over the old app
 # keeps its settings and pairing.
 #
 #   scripts/renew.sh                    rebuild the build last installed (a snapshot of the sources) and install it
 #   scripts/renew.sh --from-tree        build this working tree instead, install it, and make it the new snapshot
 #   scripts/renew.sh --device ID        install on this devicectl identifier
-#   scripts/renew.sh --force            go ahead even while ~/.agenthub/hold-status.sh says the Mac is busy
+#   scripts/renew.sh --force            go ahead even while ~/.blackhole/hold-status.sh says the Mac is busy
 #   scripts/renew.sh --reason auto|phone|manual   recorded with the result (auto: started by renew-check.sh)
 #   scripts/renew.sh --dry-run          print what would happen
 #
-# Records every attempt in ~/.agenthub/renew/state.json (installed time, expiry, device, last result), which the
+# Records every attempt in ~/.blackhole/renew/state.json (installed time, expiry, device, last result), which the
 # Mac hub shows on the phone and renew-check.sh uses to decide when to renew next.
 # Exit codes: 0 done, 64 usage, 66 no project, 69 no Xcode or no iPhone, 75 busy (HOLD or another renewal), 1 failed.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-STATE_DIR="$HOME/.agenthub/renew"
+STATE_DIR="$HOME/.blackhole/renew"
 STATE="$STATE_DIR/state.json"
 LOCK="$STATE_DIR/lock"
 SNAPSHOT="$STATE_DIR/src"
@@ -52,7 +52,7 @@ done
 
 if [ -z "${DEVELOPER_DIR:-}" ] && [ -d "$XCODE_DEV" ]; then export DEVELOPER_DIR="$XCODE_DEV"; fi
 /bin/mkdir -p "$STATE_DIR"
-/bin/chmod 700 "$HOME/.agenthub" "$STATE_DIR" 2>/dev/null || true
+/bin/chmod 700 "$HOME/.blackhole" "$STATE_DIR" 2>/dev/null || true
 
 # Writes one attempt's result into state.json (keeping what it doesn't change).
 record() {
@@ -95,7 +95,7 @@ PY
 }
 
 notify() {
-  /usr/bin/osascript -e "display notification \"$1\" with title \"Agent Hub\"" >/dev/null 2>&1 || true
+  /usr/bin/osascript -e "display notification \"$1\" with title \"Blackhole\"" >/dev/null 2>&1 || true
 }
 
 fail() {
@@ -127,8 +127,8 @@ if [ "$dry" -eq 0 ]; then
   echo $$ > "$LOCK/pid"
 fi
 
-# 2. Optional: ~/.agenthub/hold-status.sh exits 3 while the Mac is busy with something more important.
-hold_script="$HOME/.agenthub/hold-status.sh"
+# 2. Optional: ~/.blackhole/hold-status.sh exits 3 while the Mac is busy with something more important.
+hold_script="$HOME/.blackhole/hold-status.sh"
 if [ -x "$hold_script" ] && [ "$force" -eq 0 ]; then
   hold=0
   "$hold_script" >/dev/null 2>&1 || hold=$?
@@ -152,12 +152,12 @@ fi
 say "building from $src ($reason)"
 
 if [ "$dry" -eq 1 ]; then
-  say "would run: xcodegen generate; xcodebuild -scheme AgentHub -configuration Release -allowProvisioningUpdates; devicectl install"
+  say "would run: xcodegen generate; xcodebuild -scheme Blackhole -configuration Release -allowProvisioningUpdates; devicectl install"
   exit 0
 fi
 
 # 4. The iPhone: --device, then the one installed last time, then the only real paired iPhone.
-tmp=$(/usr/bin/mktemp -d -t agenthub-renew)
+tmp=$(/usr/bin/mktemp -d -t blackhole-renew)
 /usr/bin/xcrun devicectl list devices --json-output "$tmp/devices.json" >/dev/null 2>&1 || true
 pick=$(/usr/bin/python3 -I - "$tmp/devices.json" "$device" "$STATE" <<'PY'
 import json, sys
@@ -205,7 +205,7 @@ say "the iPhone: $device (${pick##* })"
 # 5. Build. -allowProvisioningUpdates lets Xcode make a fresh 7-day profile for your Personal Team.
 (cd "$src" && /opt/homebrew/bin/xcodegen generate --quiet) || fail "xcodegen couldn't generate the project."
 log="$STATE_DIR/build.log"
-if ! (cd "$src" && /usr/bin/nice -n 15 /usr/bin/xcrun xcodebuild -project AgentHub.xcodeproj -scheme AgentHub \
+if ! (cd "$src" && /usr/bin/nice -n 15 /usr/bin/xcrun xcodebuild -project Blackhole.xcodeproj -scheme Blackhole \
       -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$src/build/ios" -jobs 2 \
       -allowProvisioningUpdates build > "$log" 2>&1); then
   /usr/bin/grep -E "error:|Signing|provision" "$log" | /usr/bin/tail -5 || true
@@ -214,8 +214,8 @@ if ! (cd "$src" && /usr/bin/nice -n 15 /usr/bin/xcrun xcodebuild -project AgentH
   fi
   fail "the build failed (see $log). Open Xcode › Settings › Accounts if your Apple ID needs signing in again."
 fi
-app=$(/usr/bin/find "$src/build/ios/Build/Products" -maxdepth 2 -type d -name 'AgentHub.app' -path '*-iphoneos/*' | /usr/bin/head -1)
-[ -n "$app" ] || fail "the build finished but AgentHub.app wasn't found."
+app=$(/usr/bin/find "$src/build/ios/Build/Products" -maxdepth 2 -type d -name 'Blackhole.app' -path '*-iphoneos/*' | /usr/bin/head -1)
+[ -n "$app" ] || fail "the build finished but Blackhole.app wasn't found."
 
 # 6. Install (a first try sometimes fails while the phone wakes; a second one works).
 say "installing on $device..."
@@ -242,4 +242,4 @@ if [ "$from_tree" -eq 1 ] && [ "$src" = "$ROOT" ]; then
     --exclude .claude/ "$ROOT/" "$SNAPSHOT/"
   say "saved these sources as the snapshot for automatic renewals."
 fi
-if [ "$reason" = "auto" ]; then notify "Renewed the Agent Hub iPhone app. It works for another 7 days."; fi
+if [ "$reason" = "auto" ]; then notify "Renewed the Blackhole iPhone app. It works for another 7 days."; fi

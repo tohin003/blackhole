@@ -92,7 +92,7 @@ final class ScreenService {
         }
     }
 
-    /// Agent Hub's own switch for the live screen. Off: nothing is captured and watching is refused.
+    /// Blackhole's own switch for the live screen. Off: nothing is captured and watching is refused.
     var enabled = true {
         didSet { if !enabled { stopAll() } }
     }
@@ -131,12 +131,12 @@ final class ScreenService {
     /// the hardware starts one, else JPEG. The frames' kind and codec byte tell the phone which it got.
     func watch(client: ClientConnection, params: ScreenStartParams) async throws {
         guard enabled else {
-            throw WireError(code: "screen_off", message: "The live screen is turned off in Agent Hub.")
+            throw WireError(code: "screen_off", message: "The live screen is turned off in Blackhole.")
         }
         guard Self.screenRecordingAllowed else {
             Self.requestScreenRecording()
             throw WireError(code: "screen_recording",
-                            message: "Allow Agent Hub in System Settings › Privacy & Security › Screen & System Audio Recording, then try again.")
+                            message: "Allow Blackhole in System Settings › Privacy & Security › Screen & System Audio Recording, then try again.")
         }
         let display = params.displayId.map { CGDirectDisplayID($0) } ?? CGMainDisplayID()
         stopWatching(client: client)

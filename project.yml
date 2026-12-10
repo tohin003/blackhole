@@ -1,16 +1,15 @@
-# XcodeGen spec for Agent Hub. Generate with:  xcodegen generate   (scripts/build-*.sh do it for you)
+# XcodeGen spec for Blackhole. Generate with:  xcodegen generate   (scripts/build-*.sh do it for you)
 # Targets:
-#   AgentHub         the iPhone app (SwiftUI, iOS 26+), signed with your Personal Team, renewed by scripts/renew.sh
-#   AgentHubMac      the Mac hub: a menu bar app the phone connects to over Tailscale (tmux, transcripts, screen)
-#   AgentHubWidgets  the Lock Screen and Dynamic Island Live Activity, embedded in the app
-#   AgentHubTests    unit tests for the hub's readers (transcripts, prompts) and the UDP media transport, run on the Mac
-#   AgentHubUITests  the Screen tab's gestures, played on a simulator against a debug-only harness
+#   Blackhole         the iPhone app (SwiftUI, iOS 26+), signed with your Personal Team, renewed by scripts/renew.sh
+#   BlackholeMac      the Mac hub: a menu bar app the phone connects to over Tailscale (screen, sound, input)
+#   BlackholeTests    unit tests for the screen path (input, video, sound) and the UDP media transport, run on the Mac
+#   BlackholeUITests  the Screen tab's gestures, played on a simulator against a debug-only harness
 # Vendor/Opus/Opus.xcframework (libopus, static, linked by the apps and the tests) is built by scripts/build-libopus.sh.
 # Signing and your own values come from Config/Base.xcconfig, which includes the git-ignored Config/Local.xcconfig.
-name: AgentHub
+name: Blackhole
 
 options:
-  bundleIdPrefix: io.github.agenthub
+  bundleIdPrefix: io.github.blackhole
   deploymentTarget:
     iOS: "26.0"
     macOS: "26.0"
@@ -31,7 +30,7 @@ settings:
     ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
 
 targets:
-  AgentHub:
+  Blackhole:
     type: application
     platform: iOS
     deploymentTarget: "26.0"
@@ -42,8 +41,8 @@ targets:
       - path: Shared
     settings:
       base:
-        PRODUCT_NAME: AgentHub
-        PRODUCT_BUNDLE_IDENTIFIER: $(AGENTHUB_BUNDLE_PREFIX).AgentHub
+        PRODUCT_NAME: Blackhole
+        PRODUCT_BUNDLE_IDENTIFIER: $(BLACKHOLE_BUNDLE_PREFIX).Blackhole
         INFOPLIST_FILE: iOS/App/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -57,70 +56,31 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     dependencies:
-      - target: AgentHubWidgets
       # libopus (BSD), built by scripts/build-libopus.sh: static, so nothing to embed.
       - framework: Vendor/Opus/Opus.xcframework
         embed: false
     scheme:
       gatherCoverageData: false
       testTargets:
-        - AgentHubUITests
+        - BlackholeUITests
 
   # The Screen tab's gestures played as a finger plays them, on a debug-only harness (a made-up Mac screen).
-  AgentHubUITests:
+  BlackholeUITests:
     type: bundle.ui-testing
     platform: iOS
     deploymentTarget: "26.0"
     sources:
       - path: UITests
     dependencies:
-      - target: AgentHub
+      - target: Blackhole
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(AGENTHUB_BUNDLE_PREFIX).AgentHubUITests
+        PRODUCT_BUNDLE_IDENTIFIER: $(BLACKHOLE_BUNDLE_PREFIX).BlackholeUITests
         GENERATE_INFOPLIST_FILE: YES
-        TEST_TARGET_NAME: AgentHub
+        TEST_TARGET_NAME: Blackhole
         SWIFT_VERSION: "6.0"
 
-  # The Lock Screen and Dynamic Island (a Live Activity): drawn here, started and updated by the app.
-  AgentHubWidgets:
-    type: app-extension
-    platform: iOS
-    deploymentTarget: "26.0"
-    sources:
-      - path: Widgets
-        excludes:
-          - "Info.plist"
-      - path: iOS/LiveActivity/SessionsActivity.swift
-      # The same blob as in the app, with the agents' logos around it.
-      - path: Shared/Mascot
-      - path: Shared/Terminal
-      - path: Shared/Protocol
-    info:
-      path: Widgets/Info.plist
-      properties:
-        CFBundleDisplayName: Agent Hub
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.widgetkit-extension
-    settings:
-      base:
-        PRODUCT_NAME: AgentHubWidgets
-        PRODUCT_BUNDLE_IDENTIFIER: $(AGENTHUB_BUNDLE_PREFIX).AgentHub.Widgets
-        INFOPLIST_FILE: Widgets/Info.plist
-        GENERATE_INFOPLIST_FILE: NO
-        TARGETED_DEVICE_FAMILY: "1,2"
-        SWIFT_VERSION: "6.0"
-        SWIFT_STRICT_CONCURRENCY: complete
-        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
-        SWIFT_APPROACHABLE_CONCURRENCY: YES
-        SKIP_INSTALL: YES
-    dependencies:
-      - sdk: WidgetKit.framework
-      - sdk: SwiftUI.framework
-
-  AgentHubMac:
+  BlackholeMac:
     type: application
     platform: macOS
     deploymentTarget: "26.0"
@@ -130,14 +90,13 @@ targets:
           - "**/Info.plist"
       - path: Shared
     dependencies:
-      - sdk: libsqlite3.tbd
       - sdk: ScreenCaptureKit.framework
       - framework: Vendor/Opus/Opus.xcframework
         embed: false
     settings:
       base:
-        PRODUCT_NAME: Agent Hub
-        PRODUCT_BUNDLE_IDENTIFIER: $(AGENTHUB_BUNDLE_PREFIX).AgentHubMac
+        PRODUCT_NAME: Blackhole
+        PRODUCT_BUNDLE_IDENTIFIER: $(BLACKHOLE_BUNDLE_PREFIX).BlackholeMac
         INFOPLIST_FILE: Mac/App/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         SWIFT_VERSION: "5.0"
@@ -150,27 +109,18 @@ targets:
     scheme:
       gatherCoverageData: false
       testTargets:
-        - AgentHubTests
+        - BlackholeTests
 
-  AgentHubTests:
+  BlackholeTests:
     type: bundle.unit-test
     platform: macOS
     deploymentTarget: "26.0"
     sources:
       - path: Tests/HubCoreTests
-        excludes:
-          - "Fixtures/**"
       - path: Shared/Protocol
       - path: Shared/Audio
       - path: Shared/Video
       - path: Shared/Transport
-      - path: Mac/Transcripts
-      - path: Mac/Sessions/PaneReader.swift
-      - path: Mac/Sessions/RunningAgents.swift
-      - path: Mac/Sessions/AgentProcess.swift
-      - path: Mac/Sessions/Launcher.swift
-      - path: Mac/Sessions/LogoExtractor.swift
-      - path: Mac/Sessions/UsageParsing.swift
       - path: Mac/Screen/InputInjector.swift
       - path: Mac/Screen/CurtainInput.swift
       - path: Mac/Screen/VideoPacing.swift
@@ -179,16 +129,13 @@ targets:
       - path: Mac/Screen/DisplayBlackout.swift
       - path: Mac/Screen/MouseDrag.swift
       - path: Mac/Support/HubConfig.swift
-      - path: Mac/Support/Shell.swift
       - path: Mac/Support/Log.swift
-      - path: Mac/Support/StringExtras.swift
     dependencies:
-      - sdk: libsqlite3.tbd
       - framework: Vendor/Opus/Opus.xcframework
         embed: false
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(AGENTHUB_BUNDLE_PREFIX).AgentHubTests
+        PRODUCT_BUNDLE_IDENTIFIER: $(BLACKHOLE_BUNDLE_PREFIX).BlackholeTests
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_VERSION: "5.0"
         SWIFT_STRICT_CONCURRENCY: minimal

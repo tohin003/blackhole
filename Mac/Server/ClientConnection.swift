@@ -15,8 +15,6 @@ final class ClientConnection {
     private let connection: NWConnection
     private(set) var channel: Channel = .unknown
     private(set) var device = "iPhone"
-    private(set) var subscriptions: Set<String> = []
-    private(set) var terminalSubscriptions: Set<String> = []
     var onFrame: ((ClientConnection, ClientFrame) -> Void)?
     var onClose: ((ClientConnection) -> Void)?
     private var closed = false
@@ -88,16 +86,6 @@ final class ClientConnection {
         self.channel = channel
         self.device = device
         helloTimer?.cancel()
-    }
-
-    func subscribe(_ sessionId: String, terminal: Bool) {
-        subscriptions.insert(sessionId)
-        if terminal { terminalSubscriptions.insert(sessionId) } else { terminalSubscriptions.remove(sessionId) }
-    }
-
-    func unsubscribe(_ sessionId: String) {
-        subscriptions.remove(sessionId)
-        terminalSubscriptions.remove(sessionId)
     }
 
     private func receive() {

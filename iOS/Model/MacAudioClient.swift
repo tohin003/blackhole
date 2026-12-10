@@ -16,9 +16,6 @@ final class MacAudioClient {
     private(set) var playing = false
     private(set) var error: String?
 
-    /// While the Mac's sound is on, Stay Connected leaves the shared audio session alone.
-    private(set) static var isActive = false
-
     @ObservationIgnored private var task: URLSessionWebSocketTask?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var nextId = 1
@@ -46,7 +43,6 @@ final class MacAudioClient {
         stop()
         generation += 1
         let attempt = generation
-        Self.isActive = true
         error = nil
         MacClock.shared.use(hub: host)
         Task { await run(settings: settings, host: host, attempt: attempt) }
@@ -58,7 +54,6 @@ final class MacAudioClient {
         task = nil
         stopPlayback()
         playing = false
-        Self.isActive = false
     }
 
     /// Listens until stopped, connecting again after a dropped connection.

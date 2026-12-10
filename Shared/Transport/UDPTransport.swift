@@ -26,7 +26,7 @@ nonisolated public final class UDPMediaServer: @unchecked Sendable {
     }
 
     public let host: String
-    let queue = DispatchQueue(label: "agenthub.transport.hub", qos: .userInteractive)
+    let queue = DispatchQueue(label: "blackhole.transport.hub", qos: .userInteractive)
     private let queueKey = DispatchSpecificKey<UInt8>()
     private let requestedPort: UInt16
     private let policy: AddressPolicy
@@ -374,7 +374,7 @@ nonisolated public final class UDPMediaClient: @unchecked Sendable {
     public let host: String
     public let port: UInt16
     public let silenceTimeout: Int64 = 3_000_000
-    private let queue = DispatchQueue(label: "agenthub.transport.phone", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "blackhole.transport.phone", qos: .userInteractive)
     private let queueKey = DispatchSpecificKey<UInt8>()
     // Touched only on `queue`.
     private let receiver: MediaReceiver

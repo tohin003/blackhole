@@ -273,7 +273,7 @@ nonisolated public final class TailscalePathMonitor: @unchecked Sendable {
         public init() {}
     }
 
-    private let queue = DispatchQueue(label: "agenthub.transport.path", qos: .utility)
+    private let queue = DispatchQueue(label: "blackhole.transport.path", qos: .utility)
     private let cli: String
     private let peerAddress: String
     private let schedule: Schedule

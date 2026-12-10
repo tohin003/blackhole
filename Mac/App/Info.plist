@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Agent Hub</string>
+	<string>Blackhole</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -13,7 +13,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Agent Hub</string>
+	<string>Blackhole</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -26,11 +26,9 @@
 	<true/>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.developer-tools</string>
-	<key>NSAppleEventsUsageDescription</key>
-	<string>Agent Hub brings your agent sessions' Terminal windows forward and closes them when you ask from your iPhone.</string>
 	<key>NSHumanReadableCopyright</key>
-	<string>Your own build of Agent Hub.</string>
-	<key>AgentHubRepository</key>
+	<string>Your own build of Blackhole.</string>
+	<key>BlackholeRepository</key>
 	<string>$(SRCROOT)</string>
 </dict>
 </plist>

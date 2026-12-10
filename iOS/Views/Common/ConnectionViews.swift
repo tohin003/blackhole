@@ -29,16 +29,18 @@ struct ConnectionBadge: View {
     }
 }
 
-/// Shown when the Mac can't be reached: the blob asleep (or busy while connecting), what to check, and Try Again.
+/// Shown when the Mac can't be reached: what to check, and Try Again.
 struct NotConnectedView: View {
     @Environment(HubStore.self) private var store
 
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
-                BlobTouchView(mood: store.isConnecting ? .working : .sleeping, logos: Account.orbitLogos(store.accounts))
-                    .frame(width: 150, height: 150)
+                Image(systemName: store.isConnecting ? "laptopcomputer" : "laptopcomputer.slash")
+                    .font(.system(size: 72))
+                    .foregroundStyle(.secondary)
                     .padding(.top, 40)
+                    .accessibilityHidden(true)
                 Text(store.isConnecting ? "Connecting to \(store.macName)…" : "Can't reach \(store.macName)")
                     .font(.title2.bold())
                     .multilineTextAlignment(.center)
@@ -50,7 +52,7 @@ struct NotConnectedView: View {
                 }
                 VStack(alignment: .leading, spacing: 12) {
                     Label("Tailscale is on, on this iPhone and on the Mac", systemImage: "point.3.filled.connected.trianglepath.dotted")
-                    Label("The Mac is awake, with Agent Hub in its menu bar", systemImage: "menubar.rectangle")
+                    Label("The Mac is awake, with Blackhole in its menu bar", systemImage: "menubar.rectangle")
                     Label("Both are signed in to the same tailnet", systemImage: "person.badge.key")
                 }
                 .font(.callout)
@@ -70,25 +72,6 @@ struct NotConnectedView: View {
             .padding()
             .frame(maxWidth: 520)
             .frame(maxWidth: .infinity)
-        }
-    }
-}
-
-/// No sessions yet: the blob with its agents, and the button to start one.
-struct EmptySessionsView: View {
-    @Environment(HubStore.self) private var store
-    var start: () -> Void
-
-    var body: some View {
-        ContentUnavailableView {
-            BlobTouchView(mood: .idle, logos: Account.orbitLogos(store.accounts))
-                .frame(width: 130, height: 130)
-            Text("No Sessions Yet")
-        } description: {
-            Text("Start Claude, Codex, OpenCode or Antigravity in any folder on your Mac. Each session opens in its own full-screen Terminal window there.")
-        } actions: {
-            Button("New Session", systemImage: "plus", action: start)
-                .buttonStyle(.glassProminent)
         }
     }
 }

@@ -2,7 +2,7 @@ import XCTest
 
 /// The Screen tab's gestures, played as a finger plays them, on the debug-only harness (`-screenGestureTest YES`): the
 /// real screen view over a made-up Mac screen, in the same tab, navigation stack and Spaces pager, showing what each
-/// gesture sends. Run: `xcodebuild test -scheme AgentHub -destination 'platform=iOS Simulator,name=…'`.
+/// gesture sends. Run: `xcodebuild test -scheme Blackhole -destination 'platform=iOS Simulator,name=…'`.
 @MainActor
 final class ScreenGestureUITests: XCTestCase {
     private var app: XCUIApplication!

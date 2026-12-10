@@ -51,31 +51,6 @@ nonisolated public enum JSONValue: Codable, Hashable, Sendable {
         return nil
     }
 
-    public var doubleValue: Double? {
-        if case .number(let value) = self { return value }
-        return nil
-    }
-
-    public var intValue: Int? {
-        if case .number(let value) = self { return Int(value) }
-        return nil
-    }
-
-    public var boolValue: Bool? {
-        if case .bool(let value) = self { return value }
-        return nil
-    }
-
-    public var arrayValue: [JSONValue]? {
-        if case .array(let value) = self { return value }
-        return nil
-    }
-
-    public var objectValue: [String: JSONValue]? {
-        if case .object(let value) = self { return value }
-        return nil
-    }
-
     /// Re-encodes this value and decodes it as `T`.
     public func decode<T: Decodable>(_ type: T.Type) throws -> T {
         let data = try WireCoding.encoder.encode(self)
@@ -87,36 +62,6 @@ nonisolated public enum JSONValue: Codable, Hashable, Sendable {
         let data = try WireCoding.encoder.encode(value)
         self = try WireCoding.decoder.decode(JSONValue.self, from: data)
     }
-
-    /// Converts a Foundation object produced by `JSONSerialization` into a `JSONValue`.
-    public init(foundation object: Any?) {
-        switch object {
-        case nil, is NSNull: self = .null
-        case let value as Bool where type(of: value) == Bool.self: self = .bool(value)
-        case let value as NSNumber:
-            if CFGetTypeID(value) == CFBooleanGetTypeID() {
-                self = .bool(value.boolValue)
-            } else {
-                self = .number(value.doubleValue)
-            }
-        case let value as String: self = .string(value)
-        case let value as [Any]: self = .array(value.map { JSONValue(foundation: $0) })
-        case let value as [String: Any]: self = .object(value.mapValues { JSONValue(foundation: $0) })
-        default: self = .string(String(describing: object!))
-        }
-    }
-
-    /// Compact single-line JSON text, used when a tool input is shown verbatim.
-    public var compactText: String {
-        guard let data = try? WireCoding.encoder.encode(self) else { return "" }
-        return String(decoding: data, as: UTF8.self)
-    }
-
-    /// Pretty-printed JSON text with sorted keys.
-    public var prettyText: String {
-        guard let data = try? WireCoding.prettyEncoder.encode(self) else { return "" }
-        return String(decoding: data, as: UTF8.self)
-    }
 }
 
 /// The JSON coders both sides use, so dates and keys match on the wire.
@@ -125,13 +70,6 @@ nonisolated public enum WireCoding {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .millisecondsSince1970
         encoder.outputFormatting = [.withoutEscapingSlashes]
-        return encoder
-    }()
-
-    public static let prettyEncoder: JSONEncoder = {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .millisecondsSince1970
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         return encoder
     }()
 

@@ -97,7 +97,7 @@ write_headers() {
   /bin/cp "$WORK/install-ios"/include/opus/*.h "$headers/"
   /bin/cat >"$headers/opus_swift.h" <<'EOF'
 // Swift can't call C's variadic functions, so libopus's opus_encoder_ctl and opus_decoder_ctl get one wrapper per
-// argument shape. Written for Agent Hub (Apache License 2.0); not part of libopus.
+// argument shape. Written for Blackhole (Apache License 2.0); not part of libopus.
 #ifndef OPUS_SWIFT_H
 #define OPUS_SWIFT_H
 #include "opus.h"

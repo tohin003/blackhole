@@ -4,18 +4,18 @@
 #   - your bundle ID prefix (bundle IDs are unique per Apple ID), from --prefix, an existing Local.xcconfig, or
 #     io.github.<your Mac user name>
 #   - this Mac's tailnet name and address (from `tailscale status --json`), which the phone connects to
-#   - the pairing token in ~/.agenthub/token (created here if missing; the Mac hub uses the same file)
+#   - the pairing token in ~/.blackhole/token (created here if missing; the Mac hub uses the same file)
 #
-#   scripts/configure.sh [--team ABCDE12345] [--prefix io.github.you] [--port 7860]
+#   scripts/configure.sh [--team ABCDE12345] [--prefix io.github.you] [--port 7870]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LOCAL="$ROOT/Config/Local.xcconfig"
-AGENTHUB="$HOME/.agenthub"
-TOKEN_FILE="$AGENTHUB/token"
+STATE_DIR="$HOME/.blackhole"
+TOKEN_FILE="$STATE_DIR/token"
 team=""
 prefix=""
-port="7860"
+port="7870"
 
 say() { printf 'configure.sh: %s\n' "$*"; }
 
@@ -23,7 +23,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --team) team="${2:-}"; shift ;;
     --prefix) prefix="${2:-}"; shift ;;
-    --port) port="${2:-7860}"; shift ;;
+    --port) port="${2:-7870}"; shift ;;
     -h|--help) /usr/bin/awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
     *) say "unknown option: $1"; exit 64 ;;
   esac
@@ -31,8 +31,8 @@ while [ $# -gt 0 ]; do
 done
 
 # 1. The pairing token (32 random bytes as hex), owner-only.
-/bin/mkdir -p "$AGENTHUB"
-/bin/chmod 700 "$AGENTHUB"
+/bin/mkdir -p "$STATE_DIR"
+/bin/chmod 700 "$STATE_DIR"
 if [ ! -s "$TOKEN_FILE" ]; then
   /usr/bin/openssl rand -hex 32 > "$TOKEN_FILE"
   /bin/chmod 600 "$TOKEN_FILE"
@@ -90,7 +90,7 @@ mac_name=$(/usr/sbin/scutil --get ComputerName 2>/dev/null || echo Mac)
 
 # 4. The bundle ID prefix: --prefix, then the current Local.xcconfig, then io.github.<your Mac user name>.
 if [ -z "$prefix" ] && [ -f "$LOCAL" ]; then
-  prefix=$(/usr/bin/sed -n 's/^AGENTHUB_BUNDLE_PREFIX *= *\([A-Za-z0-9.-]*\).*/\1/p' "$LOCAL" | /usr/bin/head -1)
+  prefix=$(/usr/bin/sed -n 's/^BLACKHOLE_BUNDLE_PREFIX *= *\([A-Za-z0-9.-]*\).*/\1/p' "$LOCAL" | /usr/bin/head -1)
 fi
 if [ -z "$prefix" ]; then
   prefix="io.github.$(/usr/bin/id -un | /usr/bin/tr -cd 'A-Za-z0-9-' | /usr/bin/tr 'A-Z' 'a-z')"
@@ -100,10 +100,10 @@ umask 077
 /bin/cat > "$LOCAL" <<EOF
 // Written by scripts/configure.sh on $(/bin/date '+%Y-%m-%d %H:%M'). Git-ignored: it holds your pairing token.
 DEVELOPMENT_TEAM = $team
-AGENTHUB_BUNDLE_PREFIX = $prefix
-AGENTHUB_HOSTS = $hosts
-AGENTHUB_PORT = $port
-AGENTHUB_TOKEN = $token
-AGENTHUB_MAC_NAME = $mac_name
+BLACKHOLE_BUNDLE_PREFIX = $prefix
+BLACKHOLE_HOSTS = $hosts
+BLACKHOLE_PORT = $port
+BLACKHOLE_TOKEN = $token
+BLACKHOLE_MAC_NAME = $mac_name
 EOF
 say "wrote $LOCAL (team $team, prefix $prefix, hosts ${hosts:-none}, port $port)"

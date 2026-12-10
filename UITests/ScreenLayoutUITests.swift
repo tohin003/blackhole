@@ -235,7 +235,7 @@ final class ScreenLayoutUITests: XCTestCase {
     func testLeavingTheTabOrTheAppStandsItUpright() {
         launch()
         turnLandscape()
-        // As a notification would take you to Sessions while the tab bar is hidden.
+        // As a pairing link would take you to the Mac tab while the tab bar is hidden.
         control("Leave Screen Tab").tap()
         XCTAssertTrue(waitForLayout(landscape: false), "leaving the Screen tab stands the app upright")
 

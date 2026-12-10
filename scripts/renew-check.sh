@@ -4,13 +4,13 @@
 #   - within 30 hours of the end date, or already past it;
 #   - not more often than every 45 minutes after a failure;
 #   - when Xcode reused a cached profile last time (the date didn't move), right after the end date instead.
-# The work itself is scripts/renew.sh --reason auto. Logs go to ~/Library/Logs/AgentHub/renew.log.
+# The work itself is scripts/renew.sh --reason auto. Logs go to ~/Library/Logs/Blackhole/renew.log.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-STATE="$HOME/.agenthub/renew/state.json"
-# Switched off in Agent Hub's menu (or the app's Mac tab): renew only when asked.
-[ -f "$HOME/.agenthub/renew/auto-off" ] && exit 0
+STATE="$HOME/.blackhole/renew/state.json"
+# Switched off in Blackhole's menu (or the app's Mac tab): renew only when asked.
+[ -f "$HOME/.blackhole/renew/auto-off" ] && exit 0
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 decision=$(/usr/bin/python3 -I - "$STATE" <<'PY'

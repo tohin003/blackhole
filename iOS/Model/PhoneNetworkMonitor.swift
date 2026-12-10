@@ -18,7 +18,7 @@ nonisolated final class PhoneNetworkMonitor: Sendable {
 
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in self?.update(Self.kind(of: path)) }
-        monitor.start(queue: DispatchQueue(label: "agenthub.network", qos: .utility))
+        monitor.start(queue: DispatchQueue(label: "blackhole.network", qos: .utility))
     }
 
     var current: PhoneNetwork { state.withLock { $0.network } }
