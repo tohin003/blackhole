@@ -9,10 +9,12 @@
 #   scripts/renew.sh --force            go ahead even while ~/.blackhole/hold-status.sh says the Mac is busy
 #   scripts/renew.sh --reason auto|phone|manual   recorded with the result (auto: started by renew-check.sh)
 #   scripts/renew.sh --dry-run          print what would happen
+#   scripts/renew.sh --classify FILE    print the exit status and message an install error saved in FILE would give
 #
 # Records every attempt in ~/.blackhole/renew/state.json (installed time, expiry, device, last result), which the
 # Mac hub shows on the phone and renew-check.sh uses to decide when to renew next.
-# Exit codes: 0 done, 64 usage, 66 no project, 69 no Xcode or no iPhone, 75 busy (HOLD or another renewal), 1 failed.
+# Exit codes: 0 done, 64 usage, 66 no project, 69 no Xcode or no iPhone, 73 the iPhone already
+# has its three apps from a free Apple ID, 75 busy (HOLD or another renewal), 1 failed.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,6 +31,9 @@ device=""
 reason="manual"
 locked=0
 tmp=""
+classify_file=""
+fail_msg=""
+fail_code=1
 
 say() { printf '%s renew.sh: %s\n' "$(/bin/date '+%H:%M:%S')" "$*"; }
 cleanup() {
@@ -37,18 +42,36 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Reads what `devicectl device install app` printed ($1: a file) and sets fail_msg and fail_code. 0xE8008021 (-402620383)
+# is the free-profile limit of three apps per device; only a reach problem gets the "wasn't reachable" words.
+install_failure() {
+  if /usr/bin/grep -qiE '402620383|E8008021' "$1"; then
+    fail_code=73
+    fail_msg="this iPhone already has three apps installed from your free Apple ID, the most it allows. Delete one of them on the iPhone (press and hold its icon, then Remove App), then renew again."
+  elif /usr/bin/grep -qiE 'not connected|disconnected|unreachable|timed out|could not connect|failed to connect|no devices? matched|device is locked|tunnel|connection (was )?(lost|interrupted|refused)' "$1"; then
+    fail_code=69
+    fail_msg="your iPhone wasn't reachable. Unlock it on the same Wi-Fi as this Mac, or plug it in, then renew again."
+  else
+    fail_code=1
+    fail_msg="the install on your iPhone failed and the error isn't one I know: $(/usr/bin/tail -3 "$1" | /usr/bin/tr '\n' ' ' | /usr/bin/cut -c1-300) (all of it: $STATE_DIR/install.log)"
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --from-tree) from_tree=1 ;;
     --force) force=1 ;;
     --dry-run) dry=1 ;;
     --device) device="${2:-}"; shift ;;
+    --classify) classify_file="${2:-}"; shift ;;
     --reason) reason="${2:-manual}"; shift ;;
     -h|--help) /usr/bin/awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
     *) say "unknown option: $1 (see --help)"; exit 64 ;;
   esac
   shift
 done
+
+if [ -n "$classify_file" ]; then install_failure "$classify_file"; echo "$fail_code $fail_msg"; exit 0; fi
 
 if [ -z "${DEVELOPER_DIR:-}" ] && [ -d "$XCODE_DEV" ]; then export DEVELOPER_DIR="$XCODE_DEV"; fi
 /bin/mkdir -p "$STATE_DIR"
@@ -217,14 +240,21 @@ fi
 app=$(/usr/bin/find "$src/build/ios/Build/Products" -maxdepth 2 -type d -name 'Blackhole.app' -path '*-iphoneos/*' | /usr/bin/head -1)
 [ -n "$app" ] || fail "the build finished but Blackhole.app wasn't found."
 
-# 6. Install (a first try sometimes fails while the phone wakes; a second one works).
+# 6. Install (a first try sometimes fails while the phone wakes; a second one works). The free-profile limit never
+# gets better by waiting, so it is not tried again.
 say "installing on $device..."
-if ! /usr/bin/xcrun devicectl device install app --device "$device" "$app" > "$tmp/install.log" 2>&1; then
-  say "install failed once; trying again in 10 seconds."
-  /bin/sleep 10
-  if ! /usr/bin/xcrun devicectl device install app --device "$device" "$app" > "$tmp/install.log" 2>&1; then
+install() { /usr/bin/xcrun devicectl device install app --device "$device" "$app" > "$tmp/install.log" 2>&1; }
+if ! install; then
+  install_failure "$tmp/install.log"
+  if [ "$fail_code" -ne 73 ]; then
+    say "install failed once; trying again in 10 seconds."
+    /bin/sleep 10
+    if install; then fail_code=0; else install_failure "$tmp/install.log"; fi
+  fi
+  if [ "$fail_code" -ne 0 ]; then
+    /bin/cp "$tmp/install.log" "$STATE_DIR/install.log" 2>/dev/null || true
     /usr/bin/tail -3 "$tmp/install.log" || true
-    fail "your iPhone wasn't reachable. Unlock it on the same Wi-Fi as this Mac, or plug it in, then renew again." 69
+    fail "$fail_msg" "$fail_code"
   fi
 fi
 

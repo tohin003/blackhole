@@ -31,6 +31,7 @@ For the iPhone:
 
 - An iPhone on iOS 26 or later, signed in to Tailscale with the same account as the Macs.
 - A USB cable, once. The first Mac must see the phone as a paired device, with Developer Mode on and "trust this Mac" accepted. After that, an unlocked phone on the same Wi-Fi as the Mac is enough.
+- Room for one more app: a free Apple ID may have only three of its apps installed on one iPhone at a time.
 
 libopus is already in the repo (`Vendor/Opus`). You do not need to build it.
 
@@ -195,6 +196,8 @@ The Mac's log is `~/Library/Logs/Blackhole/hub.log`. The Logs button in the menu
 
 **Clicks, typing or scrolling do nothing.** Accessibility is not allowed. Allow Blackhole in System Settings › Privacy & Security › Accessibility.
 **The iPhone app stopped opening after 7 days.** The signing ran out. Plug the iPhone in, unlock it, and run `scripts/renew.sh` on the first Mac, or choose Renew Now in its menu. Read why renewal did not happen in `~/Library/Logs/Blackhole/renew.log`. The usual causes: Xcode is signed out of your Apple ID (Xcode › Settings › Accounts), the iPhone was not reachable, or the Mac was asleep or logged out.
+
+**The renewal says "this iPhone already has three apps installed from your free Apple ID".** A free Apple ID may have only three of its apps on one iPhone, and the phone has three others already. Delete one of them on the iPhone (press and hold its icon, then Remove App), then choose Renew Now or run `scripts/renew.sh` again. Renewing Blackhole itself never counts as a new app. The script exits with status 73 and does not retry this on its own; the automatic check tries again at its next turn.
 
 **The lid-closed Mac went to sleep.**
 1. Run `scripts/enable-lid-awake.sh --check`. If it fails, run `scripts/enable-lid-awake.sh` once.
