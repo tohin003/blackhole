@@ -8,8 +8,12 @@
 # The work itself is scripts/renew.sh --reason auto. BLACKHOLE_RENEW_STATE and --decide (print the decision, renew
 # nothing) are for testing. Logs go to ~/Library/Logs/Blackhole/renew.log.
 set -uo pipefail
-case "${1:-}" in
-  -h|--help) /usr/bin/awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
+usage() { /usr/bin/awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
+# Anything unexpected stops here: falling through would build, sign and install on the iPhone.
+case "$#:${1:-}" in
+  0:|1:--decide) ;;
+  1:-h|1:--help) usage; exit 0 ;;
+  *) echo "renew-check.sh: unknown option: $*" >&2; usage >&2; exit 64 ;;
 esac
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

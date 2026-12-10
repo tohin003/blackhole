@@ -6,10 +6,10 @@
 #                                 (that needs this Mac's password, so it is skipped when there is no terminal)
 # The iPhone app stays until you delete it on the phone.
 set -euo pipefail
-case "${1:-}" in
-  ''|--all) ;;
-  -h|--help) /usr/bin/awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
-  *) echo "uninstall.sh: unknown option $1"; exit 64 ;;
+case "$#:${1:-}" in
+  0:|1:--all) ;;
+  1:-h|1:--help) /usr/bin/awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
+  *) echo "uninstall.sh: unknown option $*"; exit 64 ;;
 esac
 DOMAIN="gui/$(/usr/bin/id -u)"
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"

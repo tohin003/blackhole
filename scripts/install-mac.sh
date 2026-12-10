@@ -53,7 +53,7 @@ fi
 if [ "$build" -eq 1 ]; then
   say "building the Mac hub (low priority, two jobs)..."
   (cd "$ROOT" && xcodegen generate --quiet)
-  if ! (cd "$ROOT" && /usr/bin/nice -n 15 xcodebuild -project Blackhole.xcodeproj -scheme BlackholeMac -configuration Release \
+  if ! (cd "$ROOT" && /usr/bin/nice -n 15 /usr/bin/xcodebuild -project Blackhole.xcodeproj -scheme BlackholeMac -configuration Release \
         -derivedDataPath build/dd -jobs 2 -allowProvisioningUpdates build > "$ROOT/build/mac-build.log" 2>&1); then
     /usr/bin/grep -E "error:" "$ROOT/build/mac-build.log" | /usr/bin/head -10
     say "the build failed; see build/mac-build.log"

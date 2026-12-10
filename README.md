@@ -152,6 +152,7 @@ It asks for the Mac's password and writes `/etc/sudoers.d/blackhole`. The rule l
 - Check it: `scripts/enable-lid-awake.sh --check` exits 0 if the rule is in place and works.
 - See what it would write: `scripts/enable-lid-awake.sh --dry-run`.
 - Undo it: `scripts/enable-lid-awake.sh --remove` deletes the rule and sets `disablesleep` back to 0.
+- Without a person at the terminal: add `--password-stdin` and give the password as one line on standard input, for example `scripts/enable-lid-awake.sh --password-stdin < passwordfile`.
 
 While it is working, the Mac does not sleep when the lid closes. The Mac's speakers are muted while the lid is closed, the Mac is kept awake and no external display is connected; the sound still reaches the phone. When the lid opens, the speakers go back as they were.
 
