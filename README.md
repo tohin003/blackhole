@@ -1,262 +1,230 @@
 <p align="center">
-  <img src="docs/media/mascot.gif" width="240" alt="Agent Hub's mascot: a Starlight blob, with the logos of the AI coding agents it looks after circling it">
+  <img src="docs/logo/icon-1024.png" width="96" alt="The Blackhole mark: a black disc with a ring of light">
 </p>
 
-<h1 align="center">Agent Hub</h1>
+<h1 align="center">Blackhole</h1>
 
-<p align="center">
-  <strong>Every AI coding agent on your Mac, in your pocket.</strong><br>
-  Run Claude Code, Codex, OpenCode, Gemini CLI and Antigravity on your Mac,<br>
-  then watch them, answer them and steer them from your iPhone, anywhere, over Tailscale.
-</p>
+Blackhole is a small menu bar app that runs on each of your Macs, and one iPhone app that controls all of them. The phone shows a Mac's screen live, plays its sound, and sends your touch, mouse and keyboard input back. It can lock the Mac, put it to sleep or keep it awake with the lid closed. The phone and the Macs talk over [Tailscale](https://tailscale.com), so nothing is open to the internet. You build both apps yourself, signed with your own free Apple ID.
 
-<p align="center">
-  <img alt="iOS 26+" src="https://img.shields.io/badge/iOS-26%2B-000000?logo=apple&logoColor=white">
-  <img alt="macOS 26+" src="https://img.shields.io/badge/macOS-26%2B-000000?logo=apple&logoColor=white">
-  <img alt="Swift 6" src="https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white">
-  <img alt="SwiftUI and Liquid Glass" src="https://img.shields.io/badge/SwiftUI-Liquid%20Glass-1F1C18">
-  <img alt="Tailscale" src="https://img.shields.io/badge/network-Tailscale-242424?logo=tailscale&logoColor=white">
-  <img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-E9E0CF">
-</p>
+## What it does
 
-<p align="center">
-  <img src="docs/screenshots/01-sessions.png" width="24%" alt="Sessions: every agent and account in one list, the one that needs you on top">
-  <img src="docs/screenshots/02-chat.png" width="24%" alt="A session as chat: the agent's words, its tools, diffs and to-dos">
-  <img src="docs/screenshots/03-approval.png" width="24%" alt="An approval: the agent's exact choices, as buttons">
-  <img src="docs/screenshots/06-mac.png" width="24%" alt="The Mac: connection, permissions, signing and alerts">
-</p>
+- Shows a Mac's screen on the iPhone, live, and plays the Mac's sound there.
+- Lets you tap, drag, right-click and scroll on the Mac from the phone, and type with the iPhone's own keyboard. A strip above the keyboard and a full panel hold the Mac's extra keys: modifiers, arrows, function, navigation and media keys, and shortcuts. The Mac's screen stays visible above the keyboard.
+- Lets the phone mute or turn down the Mac's own speakers without changing what the phone hears.
+- Locks the Mac: a black screen covers it while the phone still sees everything under it.
+- Puts the display or the whole Mac to sleep, restarts it or shuts it down.
+- Keeps a laptop awake with the lid closed.
+- Controls several Macs from one phone. A new Mac on your Tailscale account appears on the phone by itself.
+- Renews the iPhone app's signing before it runs out (see [The 7-day signing window](#the-7-day-signing-window)).
 
----
+## What you need
 
-AI coding agents work for minutes or hours, and then stop to ask: *can I run this command? which database should I
-use? trust this folder?* If you're away from your desk, they wait. **Agent Hub** puts every agent session on your
-Mac in your pocket, so you can answer from wherever you are, and see what they're doing while you're at it.
+On every Mac:
 
-It's built to feel like Apple made it: SwiftUI and Liquid Glass on iOS 26, one Starlight tint, haptics and springs
-where they belong, and a small mascot that lives in the app, the Mac menu bar, the Lock Screen and the Dynamic Island.
+- macOS 26 or later.
+- [Tailscale](https://tailscale.com/download), signed in. The installer looks for the `tailscale` command or `/Applications/Tailscale.app`.
+- Xcode, in `/Applications/Xcode.app`, with a recent enough SDK for macOS 26 and iOS 26. Open it once and add your Apple ID under Xcode › Settings › Accounts. A free Apple ID is enough.
+- [Homebrew](https://brew.sh). The installer runs `brew install xcodegen` if `xcodegen` is missing, and the renewal and build scripts expect it at `/opt/homebrew/bin/xcodegen`.
+- `git`.
 
-## Highlights
+For the iPhone:
 
-|  |  |
-|---|---|
-| **Every agent, every account** | Claude Code (any number of accounts, e.g. `claude-work`), Codex, OpenCode, Gemini CLI, Antigravity, Aider, Goose and more, found automatically from your shell. One list, the ones that need you first. |
-| **Chat, like Claude's app** | The agent's own words stand out; its tools are quiet grey lines (*Ran tests*, *Edit Hero.tsx +38 −21*) that open to show the command, output or diff. To-do lists, plans, thinking, subagents and background shells, read live from the agent's own conversation file. |
-| **Approvals from anywhere** | When an agent asks, its exact options appear as buttons: permission prompts, questions with several answers or your own words, checklists, sliders, trust dialogs, model pickers. The hub only answers while that same question is still on the Mac's screen. |
-| **The real terminal** | Each session runs in tmux in its own full-screen Terminal window on the Mac; the app mirrors the exact screen, colours and all, with Mac keys (⌃C, ⇧⇥, esc) and pinch to zoom. |
-| **Your Mac's screen** | A live view of the Mac, as hardware video (HEVC, or H.264) at up to the display's refresh rate (60 frames a second, 120 on a ProMotion Mac): only what changes is sent, coloured text stays sharp (4:4:4) when your iPhone can decode it, and the phone draws the Mac's pointer itself (never under 18 points tall), so it moves at once. The frame rate follows the link and how much of the screen moves (60 from 6 Mbit/s, 45 to 30 from 3, 30 to 20 below), so on a slow link motion gets choppier before text gets blurry, and once the screen stops moving the Mac sends it again a few times until still text is crisp. Swipe between Spaces, tap to click (twice to double-click), double-tap and drag to drag as with a mouse (move a file or a window, select text; or double-tap and hold half a second, until the ring fills and the phone taps, then drag), touch and hold or tap with two fingers to right-click, pinch to zoom on a small button (watching alone, once the zoom settles the Mac sends just that part at its full Retina resolution, so zoomed text is crisp), and drag the thin bar on the right to scroll. **Landscape** lays the tab on its side: the picture fills the screen and every control stands beside it (there, Drag to Scroll scrolls). Inside Tailscale the picture and the Mac's sound travel as UDP when both ends can: every frame is paced, protected by error correction and resent when a piece goes missing, the bitrate follows what the link carries, and the Mac's sound comes as Opus in 10 ms frames that are rebuilt or concealed when one is lost. Where UDP can't get through, everything goes over the WebSocket as before, the sound as AAC-ELD (10 ms packets, 5 ms of codec delay). Picture and sound carry their capture time on the Mac's clock, which the phone tracks, so it knows how far behind the Mac each one is. The phone holds just enough sound for the jitter it measures (20–40 ms at home, more through relays) and keeps it there by playing up to 2% faster or slower, never by dropping sound or adding silence; the sound is never ahead of the picture. **Lip-Sync** (in the speaker sheet) holds the picture back to meet slower sound, such as AirPods'; off, the picture is never held back (the lowest delay). **Smooth Motion** (in Screen Options) shows frames at an even pace instead of as they arrive, about a refresh later; with Lip-Sync, the larger of the two holds applies. A line under the bar shows the frame rate (as 24/30 fps while the link holds it down), the round trip, the picture's delay from the Mac's screen to yours, the data rate, the codec and the way it came (Direct, Relay or DERP over UDP, or TCP). Use it for the "Allow" dialogs agents trigger, and switch it off when you don't need it. The privacy screen blacks out the Mac's own displays while you drive it, through Space switches, Mission Control and full-screen animations too (a display that can't be blacked out, such as AirPlay, keeps a covering message), and holds back its own mouse and keyboard; your phone keeps a live view of everything under it. At the Mac, any key shows the unlock panel, and Touch ID or the password takes it down. The speaker button sets the Mac's volume and brightness, and can play the Mac's sound on the phone, even while the Mac is muted (and on with the phone locked). |
-| **Usage, models and effort** | A ring shows how full the context window is; tap it for plan limits (*Current session 38%, resets 10:30 pm*). Pick the model and effort for a session from the agent's own list. |
-| **Lock Screen and Dynamic Island** | A Live Activity with the session that needs you, or the one at work with a live timer. |
-| **Notifications your way** | A soft chime, a vibration only, or silence. On the Lock Screen, the agent's own answers are buttons, behind Face ID. |
-| **Signed with your free Apple ID** | No App Store, no developer account: the Mac rebuilds and reinstalls the app before its 7 days run out, and the menu bar shows when. |
+- An iPhone on iOS 26 or later, signed in to Tailscale with the same account as the Macs.
+- A USB cable, once. The first Mac must see the phone as a paired device, with Developer Mode on and "trust this Mac" accepted. After that, an unlocked phone on the same Wi-Fi as the Mac is enough.
 
-**Nothing about the agents is hard-coded.** Their logos are read off their own CLI screens; model lists, effort levels,
-slash commands and usage come from the agents themselves (their menus, caches and non-interactive commands). Add a new
-CLI and it shows up with its own logo.
+libopus is already in the repo (`Vendor/Opus`). You do not need to build it.
 
-<p align="center">
-  <img src="docs/screenshots/04-usage.png" width="24%" alt="Usage: context window and plan limits, as the agent reports them">
-  <img src="docs/screenshots/05-models.png" width="24%" alt="Select model: the agent's own model list and effort levels">
-</p>
+## Set up the first Mac and the iPhone
 
-## How it works
+Do this on the Mac that will also build and renew the iPhone app. Plug the iPhone in and unlock it.
 
-```
- iPhone: Agent Hub (SwiftUI, iOS 26)                        Mac: Agent Hub (menu bar app)
- ┌──────────────────────────────────┐   Tailscale (WireGuard)  ┌────────────────────────────────────────────────┐
- │ Sessions · Chat · Terminal       │ ◀──── ws://mac:7860 ───▶ │ WebSocket server: tailnet + localhost only,     │
- │ Approvals · Usage · Models       │   pairing token, same    │ pairing token, same tailnet user                │
- │ Screen (Spaces, tap to click)    │   tailnet user           │ tmux: one session per agent, in your own shell  │
- │ Lock Screen · Dynamic Island     │ ◀── UDP: video, sound ─▶ │  └─ a full-screen Terminal window each          │
- └──────────────────────────────────┘                          │ Readers: Claude JSONL, Codex rollouts, OpenCode │
-                                                               │ SQLite, and the screen itself (prompts, logos)  │
-                                                               │ ScreenCaptureKit → HEVC video, CGEvent input    │
-                                                               │ UDP: paced video and Opus, FEC, resends, rate   │
-                                                               │ control, Tailscale path (direct, relay, DERP)   │
-                                                               └────────────────────────────────────────────────┘
-```
+1. Make sure Tailscale is running on the Mac and on the iPhone, signed in to the same account.
 
-- **Agents run exactly as you'd type them.** Each session is a small script that `cd`s to the folder and runs the
-  account's command (`claude`, `claude-work`, `codex`, …) in your interactive login shell, so your aliases, functions,
-  PATH and sign-ins all apply.
-- **Conversations are read, not scraped.** Claude Code's JSONL, Codex's rollouts and OpenCode's SQLite database are
-  read as they grow; prompts and logos are read from the terminal screen.
-- **The phone talks only to your Mac**, over your tailnet, end-to-end encrypted by Tailscale. No server, no account.
+2. Open Xcode, then Xcode › Settings › Accounts, and add your Apple ID.
 
-## Requirements
+3. Clone the repo and go into it. Keep the folder where it is afterwards: the Mac app and the renewal check run scripts from it.
 
-- A Mac with **macOS 26**, **Xcode 26** and [Homebrew](https://brew.sh).
-- An iPhone with **iOS 26**, and a USB cable for the first install.
-- A free **Apple ID** (a paid developer account works too).
-- [**Tailscale**](https://tailscale.com) on both, signed in to the same account (free for personal use).
-- At least one AI coding CLI on the Mac: [Claude Code](https://docs.claude.com/en/docs/claude-code),
-  [Codex](https://github.com/openai/codex), [OpenCode](https://opencode.ai), [Gemini CLI](https://github.com/google-gemini/gemini-cli), …
+   ```sh
+   git clone https://github.com/tohin003/blackhole.git
+   cd blackhole
+   ```
 
-## Set it up
+4. Run the installer. It takes several minutes: it builds both apps.
 
-### 1. Tailscale on both devices
+   ```sh
+   scripts/install.sh
+   ```
 
-1. Install Tailscale on the Mac ([download](https://tailscale.com/download/mac)) and on the iPhone (App Store).
-2. Sign in to **the same account** on both. Keep **MagicDNS** on in the Tailscale admin console (it's on by default).
-3. Check: the Mac's Tailscale menu shows a name like `my-mac.tail1234.ts.net`, and the iPhone lists the Mac.
+   It installs `xcodegen` if needed, writes `Config/Local.xcconfig` (your team, a bundle ID prefix, this Mac's Tailscale name, a pairing token), draws the icons, builds and installs the Mac app, and builds and installs the iPhone app on the phone.
 
-### 2. Xcode and your iPhone
+   Useful options: `--team ABCDE12345` and `--prefix io.github.you` to set the team and bundle ID prefix yourself, `--skip-phone` to leave the iPhone for later, `--dry-run` to print the plan and change nothing.
 
-1. Install **Xcode 26** from the App Store and open it once.
-2. **Xcode › Settings › Accounts › +** › Apple ID: sign in. A free Apple ID gives you a *Personal Team*.
-3. On the iPhone: **Settings › Privacy & Security › Developer Mode › On** (it restarts).
-4. Connect the iPhone by cable, unlock it and tap **Trust**. **Xcode › Window › Devices and Simulators** shows it.
-   After this first time, the same Wi-Fi is enough.
+   You should see the Mac app installed, then the iPhone app installed, then:
 
-### 3. Get the code and install
+   ```
+   Blackhole is set up on this Mac and, unless you skipped it, on your iPhone, and the renewal check keeps it signed.
+   ```
+
+   If it asks "Let this Mac stay awake with the lid closed?", see [Keeping a Mac awake with the lid closed](#keeping-a-mac-awake-with-the-lid-closed).
+
+5. A Blackhole icon is now in the menu bar. Open it and grant the two permissions it lists (see [Permissions](#permissions)).
+
+6. On the iPhone, if iOS says the developer is not trusted: Settings › General › VPN & Device Management › your Apple ID › Trust.
+
+7. Open Blackhole on the iPhone. It finds the Mac by itself, because both are on the same Tailscale account. You should see the Mac on the phone. If it does not appear, see [Troubleshooting](#troubleshooting).
+
+## Add another Mac
+
+This section stands alone. The same steps with more detail, and what you should see after each one, are in [docs/adding-a-mac.md](docs/adding-a-mac.md). You do not rebuild the iPhone app for a new Mac.
+
+On the new Mac:
+
+1. Install Tailscale and sign in with the same account as your iPhone and your other Macs.
+
+2. Install Xcode, open it, and add the same Apple ID under Xcode › Settings › Accounts.
+
+3. Install [Homebrew](https://brew.sh) if the Mac does not have it.
+
+4. Clone the repo and go into it. Keep the folder where it is.
+
+   ```sh
+   git clone https://github.com/tohin003/blackhole.git
+   cd blackhole
+   ```
+
+5. Install the Mac app only.
+
+   ```sh
+   scripts/install.sh --mac-only
+   ```
+
+   You should see:
+
+   ```
+   This Mac is set up: Blackhole is in the menu bar and starts at login. No iPhone app was built here.
+   ```
+
+6. Open the Blackhole icon in the menu bar and grant Screen Recording and Accessibility with the Allow… buttons.
+
+7. Open Blackhole on your iPhone. The new Mac appears by itself.
+
+   If it does not, choose Copy Pairing Link in the new Mac's menu and paste the link into Blackhole on the iPhone.
+
+8. Optional, laptops only: to keep it awake with the lid closed, run `scripts/enable-lid-awake.sh` once (see below).
+
+Only the first Mac renews the iPhone app. A Mac added with `--mac-only` has no renewal check.
+
+## Permissions
+
+The Mac app asks for these. The menu bar panel lists any that are still missing, each with an Allow… button that shows macOS's own prompt or opens the right pane.
+
+| Permission | Where to grant it | What it is for |
+|---|---|---|
+| Screen Recording | System Settings › Privacy & Security › Screen & System Audio Recording | The live screen and the Mac's sound. |
+| Accessibility | System Settings › Privacy & Security › Accessibility | Taps, keys, scrolling, switching Spaces and the lock. |
+| Automation (asked the first time you restart or shut down from the phone) | macOS shows the prompt | Blackhole asks the login window to restart or shut the Mac down. |
+| Notifications (asked the first time a device is linked) | macOS shows the prompt | So the Mac can tell you "New device linked". |
+
+## The 7-day signing window
+
+A free Apple ID signs an app for 7 days. After that the iPhone app stops opening until it is signed and installed again.
+
+- The first Mac has a LaunchAgent that runs `scripts/renew-check.sh` at login and every 30 minutes.
+- When the signing has 48 hours or less left, it runs `scripts/renew.sh`, which builds the iPhone app again and installs it over the old one. Settings and pairing stay.
+- If a try fails, it waits at least 45 minutes before the next one. A failure shows a notification on the Mac, at most every 12 hours.
+- The iPhone app shows a notification one day before the window ends if renewal has not happened.
+- The menu bar panel shows the days left, the last result, a Renew Now button and a Renew Automatically checkbox.
+
+For renewal to work, the first Mac must be awake and logged in, signed in to Xcode, and able to reach the iPhone (unlocked on the same Wi-Fi, or plugged in).
+
+To renew by hand: choose Renew Now in the menu, or run `scripts/renew.sh` in the repo. To see what the check would do without doing it, run `scripts/renew-check.sh --decide`.
+
+## Keeping a Mac awake with the lid closed
+
+This is on by default (the menu's "Stay Awake with Lid Closed" switch), but macOS only allows it with one admin step, once per Mac:
 
 ```sh
-git clone https://github.com/tohin003/agent-hub.git
-cd agent-hub
-scripts/install.sh --prefix io.github.<your-name>
+scripts/enable-lid-awake.sh
 ```
 
-`install.sh` does everything, and you can run each step on its own:
+It asks for the Mac's password and writes `/etc/sudoers.d/blackhole`. The rule lets your user run exactly two commands as root without a password: `pmset -a disablesleep 0` and `pmset -a disablesleep 1`. Nothing else.
 
-| Step | Script | What it does |
-|---|---|---|
-| 1 | — | Installs `tmux` and `xcodegen` with Homebrew, if missing. |
-| 2 | `scripts/configure.sh` | Writes `Config/Local.xcconfig` (git-ignored): your Personal Team (found in Xcode), your bundle ID prefix, this Mac's tailnet name and address, and a new pairing token. |
-| 3 | `scripts/make-icons.sh` | Draws the app icons from the mascot. |
-| 4 | `scripts/install-mac.sh` | Builds the Mac hub, puts it in `~/Applications`, starts it at login, and installs the renewal check. |
-| 5 | `scripts/renew.sh --from-tree` | Builds the iPhone app, signs it with your Personal Team and installs it on your iPhone. |
+- Check it: `scripts/enable-lid-awake.sh --check` exits 0 if the rule is in place and works.
+- See what it would write: `scripts/enable-lid-awake.sh --dry-run`.
+- Undo it: `scripts/enable-lid-awake.sh --remove` deletes the rule and sets `disablesleep` back to 0.
 
-> **The bundle ID prefix** must be yours: a free Apple ID can't use a bundle ID another team already registered.
-> Anything reverse-DNS works, such as `io.github.<your-github-name>`.
+While it is working, the Mac does not sleep when the lid closes. The Mac's speakers are muted while the lid is closed and the Mac is kept awake; the sound still reaches the phone. When the lid opens, the speakers go back as they were.
 
-### 4. Allow Agent Hub on the Mac
+To protect a laptop in a bag, it lets the Mac sleep normally when it is on battery at 10% or less, until it charges or is back over 15%.
 
-**System Settings › Privacy & Security**, and allow **Agent Hub** in:
+The switch only appears on a Mac with a lid.
 
-- **Screen & System Audio Recording**: for the live screen and the Mac's sound on the phone.
-- **Accessibility**: taps and typing on the live screen, switching Spaces, the privacy screen, full-screen session windows.
-- **Full Disk Access** (optional): lets agents open files you drag into a session's Terminal window, such as a
-  screenshot's floating thumbnail. Agents in hub sessions read files with Agent Hub's permissions, not Terminal's.
+## Who can connect
 
-The app's Mac tab has **Allow** buttons for the first two that open the right place.
+The Mac listens only on `127.0.0.1` and on its own Tailscale address. It also listens on the local network if you set `listenOnLAN` to true in `~/.blackhole/config.json`; it is off by default. A connection from any other address is dropped.
 
-### 5. Open the app on your iPhone
+Every connection must say hello first, and a connection that has not said hello can do nothing. Who gets in is decided in one place, `ConnectPolicy.decide` in `Mac/Server/TailnetGuard.swift`:
 
-1. If iOS says the developer isn't trusted: **Settings › General › VPN & Device Management ›** your Apple ID **› Trust**.
-2. Open **Agent Hub**. It connects by itself: the build carries your Mac's tailnet name and the pairing token.
-3. Tap **+** to start a session: pick an agent, pick a folder on your Mac (or make a new one), and go.
+1. A connection that shows this Mac's pairing token gets in, if it comes from this Mac, the Tailscale network or (when turned on) the local network.
+2. Without the token, only a device on the Tailscale network can get in, and only if Tailscale itself says all of this:
+   - it belongs to the same Tailscale user as this Mac;
+   - it is not a tagged device;
+   - it is an iPhone or iPad;
 
-Your phone can't connect? See [Troubleshooting](#troubleshooting).
+   and either "Link Automatically" is on in the menu, or this Mac linked that device before.
+3. If Tailscale cannot answer, or any line above is not true, the device is refused. It never falls back to letting a device in.
 
-## Using Agent Hub
+What is trusted: Tailscale's word about who owns a tailnet address, and the pairing token. The token gives full control of the Mac, so treat it like a password. It lives in `~/.blackhole/token` (owner-only), in the iPhone build, and in the pairing link. Do not share the link.
 
-- **Start a session:** **+** › an agent › a folder. It opens in its own full-screen Terminal window on the Mac.
-- **Continue a conversation:** Sessions › an account › History. It reopens in the same folder, with the same mode and model.
-  A Claude Code session that's still running on the Mac is continued, not copied: one in Claude's background service
-  (`claude --bg`) opens as it runs, and one in a Terminal tab moves into Agent Hub once its turn ends, with that same tab
-  showing it.
-- **Answer the agent:** the question appears above the message box with the agent's own options. Checklists toggle;
-  "Type something" options take your own words; ◀ ▶ sliders move.
-- **Type to it:** the message box types into the agent's terminal. Type `/` for the agent's own slash commands.
-  **+** attaches photos and files (they're copied to the Mac; their path goes into your message).
-- **After an agent updates:** sessions started before keep running the old version, which can't open files dropped
-  into their window on the Mac. They show **Updated**; **Restart** (in the session, or in the menu bar) continues the
-  same conversation in the new version, between turns.
-- **Model and effort:** tap the pill above the message box. Changes apply to this session only.
-- **Usage:** tap the ring in the toolbar.
-- **Rename, stop, show on the Mac:** the **•••** menu.
-- **Alerts:** Mac tab › *When a Session Needs You*: Chime, Vibrate Only or Silent.
-- **Dynamic Island:** Mac tab › *Live Activity*. A free Apple ID can't use Apple's push service, so iOS updates it
-  while the app runs. **Stay Connected** keeps the app running in the background (a silent audio session) so the
-  island and alerts stay live; it uses more battery, and it's off until you turn it on.
-- **Alerts while the app is closed:** install [ntfy](https://ntfy.sh) on the iPhone, subscribe to a private topic, and
-  paste its URL in the Mac tab: the hub posts there when a session needs you and no phone is connected.
-
-## Renewal: free signing, automatic
-
-A free Apple ID signs apps for **7 days**. The Mac takes care of it:
-
-- `scripts/renew-check.sh` runs every 30 minutes. Within 30 hours of the end date it rebuilds the **snapshot of the
-  sources last installed** (half-finished edits never reach your phone), signs it and installs it on the iPhone.
-- It needs the iPhone reachable (the same Wi-Fi and recently unlocked, or a cable) and Xcode signed in.
-- **The menu bar** (Agent Hub › *iPhone App*) shows the end date, what happens next, the last result and whether the
-  iPhone is reachable, with **Renew Now** and **Renew Automatically**. The days left appear next to the menu bar icon
-  only when it needs you.
-- By hand: `scripts/renew.sh`. Log: `~/Library/Logs/AgentHub/renew.log`.
-
-## Security
-
-- The hub listens only on the Mac's **tailnet address and localhost**: never on your LAN or the internet. Its UDP
-  socket for the picture and sound is on the tailnet address only; each phone's session gets a fresh key over the
-  authenticated WebSocket, and every packet is sealed (ChaCha20-Poly1305) and can't be replayed.
-- Every connection must present the **pairing token** (`~/.agenthub/token`, owner-only; on the phone, in the Keychain),
-  compared in constant time, and tailnet peers must be signed in as **the same person** as the Mac (`tailscale whois`).
-- Traffic is end-to-end encrypted by Tailscale (WireGuard).
-- Notification buttons that answer an agent require **Face ID**.
-- The hub never changes your agents' own settings: its Claude Code hooks and status line load only for sessions it
-  starts (`--settings`), and model changes are made for that session only.
-- Anyone holding your unlocked phone can run commands on your Mac through the agents, the same as sitting at it.
-
-To rotate the token: delete `~/.agenthub/token`, restart the hub, then `scripts/configure.sh` and
-`scripts/renew.sh --from-tree` (or **Copy Pairing Link** in the menu bar and open it on the phone).
+What is refused: other people's devices, tagged devices, Macs and Android phones that have no token, anything outside the tailnet, and new devices when Link Automatically is off. The Mac shows a "New device linked" notification the first time a device gets in. To cut a device off, remove it from your Tailscale account.
 
 ## Troubleshooting
 
-- **The phone can't connect.** Is Tailscale on and signed in to the same account on both? Is the hub running (its
-  icon in the menu bar)? `~/Library/Logs/AgentHub/hub.log` shows connections and refusals. A Mac can't reach its own
-  tailnet address (a Tailscale quirk), so test from the phone.
-- **"No Accounts" when installing.** Sign in to Xcode (step 2), then `scripts/renew.sh --from-tree`.
-- **"Untrusted Developer" on the iPhone.** Settings › General › VPN & Device Management › your Apple ID › Trust.
-- **Session windows aren't full screen, or taps on the live screen don't work.** Allow Accessibility for Agent Hub.
-- **No screen.** Allow Screen & System Audio Recording, reopen the Screen tab, and check the Live Screen switch.
-- **A screenshot dragged into a session's window doesn't attach.** Allow Full Disk Access for Agent Hub: the agent
-  reads files with Agent Hub's permissions, and the floating thumbnail's file sits in a folder only Full Disk Access
-  opens. If it's allowed and drops still fail, the agent was updated while the session ran (an npm install of Claude
-  Code writes a new program file every time, even for the same version). macOS names a process by its program file, so
-  once that file is gone it refuses the agent's reads without looking at any permission, in Terminal too; allowing
-  access again changes nothing. The session says so (**Updated** in the app, in the menu bar, and in its window's
-  status bar): **Restart** it, and the conversation, mode and model carry on in the new version.
-- **A question isn't shown as buttons.** The Terminal view always shows it, and its keys (▲ ▼ ⏎ esc 1 2 3) answer it.
-- **An account is missing.** Agent Hub finds CLIs on your PATH, and shell functions or aliases named after an agent with
-  a suffix (`claude-work() { CLAUDE_CONFIG_DIR=~/.claude-work claude "$@"; }`). You can also add one to
-  `~/.agenthub/config.json` and restart the hub.
+The Mac's log is `~/Library/Logs/Blackhole/hub.log`. The Logs button in the menu opens the folder. It never records the pairing token.
 
-## Development
+**The Mac does not appear on the phone.**
+1. Open Tailscale on the Mac and on the iPhone. Both must be connected and signed in to the same account. If the Mac's menu says "Tailscale is off: only this Mac can connect", Tailscale is not running or not signed in there.
+2. Check the Blackhole icon is in the menu bar. If not, open `~/Applications/Blackhole.app`.
+3. Look for why it was refused: `grep refused ~/Library/Logs/Blackhole/hub.log`. The reason is on the line, for example "signed in as someone else" or "linking new devices automatically is off".
+4. If "Link Automatically" is off in the menu, turn it on, or use Copy Pairing Link and paste the link into Blackhole on the iPhone.
+
+**Black screen on the phone.** Screen Recording is not allowed. Choose Allow… under Permissions in the menu, or switch Blackhole on in System Settings › Privacy & Security › Screen & System Audio Recording. If the Mac answers "The live screen is turned off in Blackhole.", the live screen is switched off in Blackhole itself: switch it on from the phone.
+
+**No sound.** The Mac's sound needs the same Screen Recording permission. Also check the phone is not muted. Muting the Mac's own speakers does not silence the phone.
+
+**Clicks, typing or scrolling do nothing.** Accessibility is not allowed. Allow Blackhole in System Settings › Privacy & Security › Accessibility. If the Mac answers that it "doesn't handle keyDown yet: update it on the Mac", this build of the Mac does not handle key down, key up and media keys yet. Update the Mac app with `scripts/install-mac.sh`.
+
+**The iPhone app stopped opening after 7 days.** The signing ran out. Plug the iPhone in, unlock it, and run `scripts/renew.sh` on the first Mac, or choose Renew Now in its menu. Read why renewal did not happen in `~/Library/Logs/Blackhole/renew.log`. The usual causes: Xcode is signed out of your Apple ID (Xcode › Settings › Accounts), the iPhone was not reachable, or the Mac was asleep or logged out.
+
+**The lid-closed Mac went to sleep.**
+1. Run `scripts/enable-lid-awake.sh --check`. If it fails, run `scripts/enable-lid-awake.sh` once.
+2. Open the menu: "Stay Awake with Lid Closed" must be on. Its line under the switch says why it is not active, for example "Paused: battery under 10%".
+3. A sleep asked for from the phone also pauses it.
+
+## Uninstalling
+
+On each Mac, from the repo:
 
 ```sh
-xcodegen generate                         # AgentHub.xcodeproj from project.yml
-xcodebuild -scheme AgentHubMac test       # the hub, its readers, the video path and the UDP transport (200+ tests)
-scripts/install-mac.sh                    # rebuild and restart the hub
-scripts/renew.sh --from-tree              # rebuild and reinstall the iPhone app
-scripts/screenshots.sh                    # the screenshots above, from made-up sessions, in a simulator
+scripts/uninstall.sh
 ```
 
-| Path | What |
-|---|---|
-| `iOS/` | The iPhone app (Swift 6, MainActor by default): model, design, views, Live Activity. |
-| `Widgets/` | The Lock Screen and Dynamic Island Live Activity (an app extension). |
-| `Mac/` | The hub: WebSocket server, sessions and tmux, prompt reading, transcript readers, screen streaming, menu bar. |
-| `Shared/` | The wire protocol, the UDP media transport, the video encoder and decoder, the sound codecs (AAC-LC, AAC-ELD, Opus) and their timing (the Mac's clock, the sound buffer, the sync rule), the mascot and the terminal-art renderer, compiled into both apps. |
-| `Tests/` | Swift Testing tests for the readers, the video path and the transport: a network emulator in simulated time, and real sockets through a lossy relay. |
-| `Tools/` | The icon and screenshot-data generators. |
-| `scripts/` | Configure, install, renew, icons, screenshots, uninstall, and the libopus build (`build-libopus.sh`). |
-| `Vendor/` | libopus (BSD), built as `Opus.xcframework` by `scripts/build-libopus.sh`. |
+This stops the app and the renewal check, removes their LaunchAgents and `~/Applications/Blackhole.app`, and sets `disablesleep` back to 0. It keeps `~/.blackhole`, the logs and the sudoers rule. To remove those too:
 
-Contributions are welcome. [`AGENTS.md`](AGENTS.md) has the rules, for people and AI agents alike: derive, don't
-hard-code; never touch the person's own agent settings; Apple's Human Interface Guidelines for the UI.
+```sh
+scripts/uninstall.sh --all
+```
 
-## Uninstall
+Removing `/etc/sudoers.d/blackhole` needs the Mac's password and a terminal. If it was skipped, run `scripts/enable-lid-awake.sh --remove`.
 
-`scripts/uninstall.sh` (keeps `~/.agenthub`) or `scripts/uninstall.sh --all`. Delete the app on the iPhone by hand.
+Delete the iPhone app on the phone like any other app.
 
-## Credits
+## Coming from Agent Hub
 
-- The mascot's shape, face and motion are ported from [**bloub**](https://github.com/jeremy-prt/bloub) by Jérémy Perret
-  (MIT).
-- Built with SwiftUI, Network.framework, ScreenCaptureKit, ActivityKit, [tmux](https://github.com/tmux/tmux) and
-  [Opus](https://opus-codec.org) (BSD); connected by [Tailscale](https://tailscale.com).
-- Product names and logos belong to their owners. Agent Hub draws each agent's logo from what its own CLI shows on your
-  Mac, and is not affiliated with Anthropic, OpenAI, Google, OpenCode or any other agent's maker.
+Blackhole and Agent Hub can run side by side: they use different ports. Once Blackhole works, remove the old one with its own `scripts/uninstall.sh`, run in Agent Hub's own checkout.
 
-## License
+## Credits and licence
 
-[Apache License 2.0](LICENSE). Copyright 2026 Tohin Majumder. See [NOTICE](NOTICE).
+Blackhole was made by cutting down Agent Hub, an earlier app by the same author, Tohin Majumder, also under Apache-2.0. It uses [libopus](https://opus-codec.org) (BSD licence) for sound, and Tailscale for the network.
+
+Licensed under the Apache License 2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE).
