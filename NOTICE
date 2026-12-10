@@ -1,14 +1,12 @@
-Agent Hub
+Blackhole
 Copyright 2026 Tohin Majumder
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
 This product includes software derived from:
 
-  bloub — https://github.com/jeremy-prt/bloub
-  Copyright (c) 2026 Jérémy Perret. MIT License.
-  The mascot's shape, face and motion (Shared/Mascot/Blob*.swift) are ported from it; the full MIT notice is at the
-  top of those files.
+  Agent Hub — Copyright 2026 Tohin Majumder. Apache License 2.0.
+  Blackhole's streaming, input, lock and renewal code started as Agent Hub's.
 
   libopus 1.6.1 — https://opus-codec.org
   Built from the release tarball by scripts/build-libopus.sh into Vendor/Opus/Opus.xcframework and linked into both
