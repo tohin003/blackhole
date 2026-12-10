@@ -232,6 +232,17 @@ struct ConnectPolicyTests {
         #expect(Retry.tailnet(interfaces: ["100.64.0.2"], listening: ["100.64.0.1", "127.0.0.1"], attempt: 0) != nil)
     }
 
+    @Test func askingTailscaleAgainEndsWithinTenMinutes() {
+        // An address in Tailscale's range that Tailscale never answers with (another overlay, a carrier's NAT).
+        let waits = (0..<1_000).compactMap { Retry.tailnet(interfaces: ["100.64.0.1"], listening: ["127.0.0.1"], attempt: $0) }
+        let total = waits.reduce(Duration.zero, +)
+        #expect(total <= .seconds(600) && total > .seconds(480), "about ten minutes of waiting in all")
+        #expect(waits.count == 13)
+        #expect(Retry.tailnet(interfaces: ["100.64.0.1"], listening: ["127.0.0.1"], attempt: waits.count) == nil)
+        // The next change of the network starts afresh.
+        #expect(Retry.tailnet(interfaces: ["100.64.0.1"], listening: ["127.0.0.1"], attempt: 0) == .seconds(2))
+    }
+
     /// Shaped like `tailscale whois --json` for an iPhone (values made up).
     static let whois = Data("""
     {"Node": {"ID": 5739234958888269, "StableID": "nPhone1CNTRL", "Name": "my-iphone.tail1234.ts.net.",

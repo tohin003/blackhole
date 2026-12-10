@@ -43,7 +43,7 @@ An error is `{code, message}`. Codes used by the Mac:
 | `screen_off` | The live screen is switched off in Blackhole. |
 | `no_udp` | The Mac speaks another version of the UDP transport. |
 
-Before its `hello` succeeds, a connection can send exactly one `hello` and nothing else, and at most 16 KiB (`ClientConnection.helloLimit`): the Mac reads it piece by piece and closes the connection as soon as it passes that. Any other request gets `unauthorized` and the Mac closes the connection. At most 32 connections may wait for their `hello` at once, 8 from one address; the Mac closes the others at once. After it, a message may be up to 1 MiB (`HubServer.maximumMessageSize`).
+Before its `hello` succeeds, a connection can send exactly one `hello` and nothing else, and at most 16 KiB (`ClientConnection.helloLimit`): the Mac reads it piece by piece and closes the connection as soon as it passes that. Any other request gets `unauthorized` and the Mac closes the connection. At most 32 connections may wait for their `hello` at once, 8 from one address. A newcomer is never turned away for it: to make room the Mac closes the oldest waiting connection of the newcomer's own address when that holds 8, otherwise of the address that holds the most (`ClientConnection.toClose`). After it, a message may be up to 1 MiB (`HubServer.maximumMessageSize`).
 
 ## Who may connect
 
@@ -71,7 +71,7 @@ The `Authorization` header from older phones is no longer read.
 
 Result, `HelloResult`: `{hub: HubInfo}`.
 
-On the control channel, `appExpires` fills in the date the Mac has recorded when it has none, and replaces it when it is earlier. A later date is ignored: any phone that gets in may report one, and it must never put off renewing the phone this Mac installs on. A date more than 366 days ahead is ignored.
+On the control channel, `appExpires` fills in the date the Mac has recorded only when it has none, and only when it lies in the future and at most 366 days ahead. A recorded date is never changed by a phone: any phone that gets in may report one, and a later one would put off renewing the phone this Mac installs on, an earlier one (another device, a wrong clock) would renew it at every check.
 
 ## `HubInfo`
 
@@ -108,7 +108,7 @@ The Mac pushes the `hub` event to every control connection when something a phon
 | `ping` | none | `OKResult` | |
 | `mac.clock` | none | `{hostTime}` | Microseconds on the Mac's host clock, the clock capture times use. |
 | `mac.status` | none | `HubInfo` | |
-| `mac.levels` | `MacLevelsParams?` | `MacLevels` | `displayId?`, `volume?`, `muted?`, `brightness?` (0 to 1). With no parameters or nothing to set, it only reads. A phone setting `muted` takes over from the lid-closed mute. That mute, when the lid closes, mutes the output playing then (not one that becomes the default later), and when the lid opens unmutes only that output. |
+| `mac.levels` | `MacLevelsParams?` | `MacLevels` | `displayId?`, `volume?`, `muted?`, `brightness?` (0 to 1). With no parameters or nothing to set, it only reads. A phone setting `muted` on the output the lid muted takes over from the lid-closed mute. That mute, when the lid closes, mutes the output playing then (not one that becomes the default later), and when the lid opens unmutes only that output. |
 | `mac.stayAwake` | `{enabled}` | `HubInfo` | The "stay awake with the lid closed" setting. |
 | `mac.power` | `{action}` | `OKResult` | `displaySleep`, `displayWake`, `sleep`, `restart`, `shutDown`. For `sleep` the answer goes before the Mac sleeps. `restart` and `shutDown` ask the login window and need the Mac's Automation prompt allowed. |
 | `mac.clipboard.get` | none | `{text?}` | The Mac's clipboard as plain text; `text` is missing when it holds none. |
@@ -146,7 +146,7 @@ Modifier keys are keys too (command 55 and 54, shift 56 and 60, option 58 and 61
 - A second `keyDown` for a key the connection already holds is a repeat. `isRepeat` for a key it does not hold does nothing, and so does a `keyUp` for one.
 - A key is down on the Mac while any connection holds it: it goes down once and comes up once.
 - When the connection closes, its input not yet posted is dropped, and every key it holds and every button it has down come up. After reconnecting, the phone sends `keyDown` again for anything still held.
-- While a connection holds keys, the Mac sends it a WebSocket ping about once a second, and closes it once nothing at all (a message, a ping or a pong) came from it for 4 seconds: a phone that went quiet holding a key lets go of it within seconds. A client must answer pings (`URLSessionWebSocketTask` does by itself).
+- While a connection holds keys, the Mac sends it a WebSocket ping every 2 seconds, and closes it once nothing at all (a message, a ping or a pong) came from it for 8 seconds: a phone that went quiet holding a key lets go of it within seconds. A client must answer pings (`URLSessionWebSocketTask` does by itself).
 - When the Mac app quits, every key and button a phone holds comes up first.
 - Keys do not end a live drag (option pressed during a drag belongs to it). Caps lock is held, not latched.
 

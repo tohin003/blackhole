@@ -159,12 +159,26 @@ struct StayAwakeTests {
         let outputs = Outputs(current: "BuiltInSpeakers", ["BuiltInSpeakers": false])
         mute.update(mute: true, outputs: outputs, log: { _ in })
         // A phone unmutes while the lid is closed: the hub doesn't mute again, and doesn't touch it when the lid opens.
-        mute.handOver()
+        mute.handOver("BuiltInSpeakers")
         outputs.mutes["BuiltInSpeakers"] = false
         mute.update(mute: true, outputs: outputs, log: { _ in })
         #expect(outputs.mutes["BuiltInSpeakers"] == false)
         outputs.mutes["BuiltInSpeakers"] = true
         mute.update(mute: false, outputs: outputs, log: { _ in })
         #expect(outputs.mutes["BuiltInSpeakers"] == true)
+    }
+
+    @Test func aPhoneSettingAnotherOutputsMuteLeavesTheLidsToGiveBack() {
+        var mute = lidMute()
+        defer { try? FileManager.default.removeItem(atPath: (mute.marker as NSString).deletingLastPathComponent) }
+        let outputs = Outputs(current: "BuiltInSpeakers", ["BuiltInSpeakers": false, "Headphones": false])
+        mute.update(mute: true, outputs: outputs, log: { _ in })
+        // Headphones become the default and a phone mutes them: the speakers' mute is still the lid's.
+        outputs.current = "Headphones"
+        outputs.mutes["Headphones"] = true
+        mute.handOver("Headphones")
+        #expect(mute.taken == "BuiltInSpeakers")
+        mute.update(mute: false, outputs: outputs, log: { _ in })
+        #expect(outputs.mutes == ["BuiltInSpeakers": false, "Headphones": true])
     }
 }

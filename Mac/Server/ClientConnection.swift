@@ -26,6 +26,31 @@ final class ClientConnection {
     private(set) var helloStarted = false
     /// The most a connection may send before its hello succeeds.
     static let helloLimit = 16 * 1024
+    let opened = ContinuousClock.now
+
+    /// Connections waiting for their hello may hold at most `waitingLimit` in all and `waitingPerAddress` from one
+    /// address (a phone opens three), so what they cost stays bounded. A newcomer is never turned away for it, or
+    /// strangers could keep the owner out: the one closed to make room is the oldest of its own address when that is
+    /// full, otherwise the oldest of the address that holds the most. Nil while there is room; otherwise its index in
+    /// `waiting`.
+    static func toClose(forNewcomerFrom remote: String,
+                        waiting: [(remote: String, opened: ContinuousClock.Instant)]) -> Int? {
+        let own = waiting.indices.filter { waiting[$0].remote == remote }
+        let candidates: [Int]
+        if own.count >= waitingPerAddress {
+            candidates = own
+        } else if waiting.count >= waitingLimit {
+            let byAddress = Dictionary(grouping: waiting.indices, by: { waiting[$0].remote }).values
+            let most = byAddress.map(\.count).max() ?? 0
+            candidates = byAddress.filter { $0.count == most }.flatMap { $0 }
+        } else {
+            return nil
+        }
+        return candidates.min { waiting[$0].opened < waiting[$1].opened }
+    }
+
+    static let waitingLimit = 32
+    static let waitingPerAddress = 8
     /// The message being read, piece by piece.
     private var message = Data()
     /// When the phone was last heard from: any message, a ping or a pong.
@@ -65,7 +90,8 @@ final class ClientConnection {
     /// The UDP session, while it carries this connection's media.
     var udp: UDPServerSession? { mediaActive ? mediaSession : nil }
 
-    init(connection: NWConnection, remote: String, local: String, silenceLimit: Duration = .seconds(4)) {
+    /// `silenceLimit`: long enough for a healthy phone on a relayed cellular link, which may miss a pong or two.
+    init(connection: NWConnection, remote: String, local: String, silenceLimit: Duration = .seconds(8)) {
         self.connection = connection
         self.remote = remote
         self.local = local

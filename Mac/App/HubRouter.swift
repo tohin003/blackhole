@@ -69,7 +69,7 @@ extension Hub {
             client.identify(channel: channel, device: hello.device)
             updateDevices()
             Log.info("hub: \(hello.device) connected (\(hello.channel)) from \(client.remote)")
-            // The phone's own date fills in a missing one or brings the renewal forward, never puts it off.
+            // The phone's own date only fills in a missing one: a recorded date is renew.sh's.
             if channel == .control, let expires = hello.appExpires, RenewalState.recordAppExpiry(expires) {
                 refreshRenewal()
             }

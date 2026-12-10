@@ -40,15 +40,16 @@ enum RenewalState {
         Log.info("renew: automatic renewal \(on ? "on" : "off")")
     }
 
-    /// The iPhone app said when its signing ends (its `hello`). Fills in state.json's end date when it has none and
-    /// moves it earlier, never later: any phone that gets in may report a date, and a later one (another device signed
-    /// more recently) would put off renewing the phone this Mac installs on. Keeps every other field; written as
-    /// renew.sh writes it (whole seconds in UTC, a temporary file, then a rename). True when it moved. A date more than
-    /// `latestExpiry` ahead is refused.
+    /// The iPhone app said when its signing ends (its `hello`). Fills in state.json's end date only when it has none,
+    /// and only with a date in the future and at most `latestExpiry` ahead; a date renew.sh recorded is never changed
+    /// here. Any phone that gets in may report a date: a later one (another device, signed more recently) would put
+    /// off renewing the phone this Mac installs on, and an earlier one (another device, a wrong clock) would renew it
+    /// at every check, since renew.sh writes the real date back. Keeps every other field; written as renew.sh writes it
+    /// (whole seconds in UTC, a temporary file, then a rename). True when it filled the date in.
     @discardableResult
     static func recordAppExpiry(_ expires: Date, path: String = HubPaths.renewState, now: Date = .now) -> Bool {
-        guard expires.timeIntervalSince(now) <= latestExpiry else {
-            Log.warn("renew: refused the iPhone app's end date \(Stamp.utc.string(from: expires)): more than 366 days ahead")
+        guard expires > now, expires.timeIntervalSince(now) <= latestExpiry else {
+            Log.warn("renew: refused the iPhone app's end date \(Stamp.utc.string(from: expires)): past, or more than 366 days ahead")
             return false
         }
         var state: [String: Any] = [:]
@@ -58,7 +59,7 @@ enum RenewalState {
             state = object
         }
         let whole = Date(timeIntervalSince1970: expires.timeIntervalSince1970.rounded(.down))
-        if let recorded = Stamp.parse(state["profileExpires"]), recorded <= whole { return false }
+        guard state["profileExpires"] == nil else { return false }
         state["profileExpires"] = Stamp.utc.string(from: whole)
         guard var data = try? JSONSerialization.data(withJSONObject: state,
                                                      options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
@@ -73,7 +74,7 @@ enum RenewalState {
             Log.warn("renew: couldn't record the iPhone app's end date: \(error.localizedDescription)")
             return false
         }
-        Log.info("renew: the iPhone app says it's signed until \(Stamp.utc.string(from: whole)), sooner than recorded")
+        Log.info("renew: the iPhone app says it's signed until \(Stamp.utc.string(from: whole)); nothing was recorded")
         return true
     }
 

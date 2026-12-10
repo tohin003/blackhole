@@ -64,7 +64,7 @@ struct MenuPanel: View {
             }
             Spacer()
             if hub.config.locked {
-                Button("Unlock…") { hub.curtain.beginUnlocking() }
+                Button("Unlock…") { hub.unlockAtTheMac() }
             } else {
                 Button("Lock Now", action: lockNow)
             }

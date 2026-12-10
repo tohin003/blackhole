@@ -34,11 +34,14 @@ printf "%s\n" "$1" > "$new"
 /bin/chmod 0440 "$new"
 if ! /usr/sbin/visudo -cf "$new" >/dev/null; then /bin/rm -f "$new"; exit 1; fi
 /bin/mv -f "$new" "$2"'
-# Run by root as /bin/sh -c, with $FILE as $1.
+# Run by root as /bin/sh -c, with $FILE as $1. The rule and a leftover from an interrupted install go whatever the
+# reset returns; "ran" says the password was accepted, and the exit status is the reset's.
 # shellcheck disable=SC2016
-REMOVE_STEP='set -e
-/usr/bin/pmset -a disablesleep 0
-/bin/rm -f "$1"'
+REMOVE_STEP='/usr/bin/pmset -a disablesleep 0 >&2
+status=$?
+/bin/rm -f "$1" /etc/sudoers.d/.blackhole.new
+echo ran
+exit $status'
 
 say() { printf 'enable-lid-awake.sh: %s\n' "$*"; }
 
@@ -73,7 +76,17 @@ fi
 rule="#$uid ALL=(root) NOPASSWD: $PMSET -a disablesleep 0, $PMSET -a disablesleep 1"
 
 if [ "$mode" = remove ]; then
-  "${SUDO[@]}" /bin/sh -c "$REMOVE_STEP" sh "$FILE"
+  status=0
+  ran="$("${SUDO[@]}" /bin/sh -c "$REMOVE_STEP" sh "$FILE")" || status=$?
+  if [ "$ran" != ran ]; then
+    say "nothing done: sudo refused (the password was not accepted, or this user may not use sudo)."
+    exit 1
+  fi
+  if [ "$status" != 0 ]; then
+    say "removed $FILE, but setting disablesleep back to 0 failed (pmset exited $status)."
+    say "do it by hand: sudo $PMSET -a disablesleep 0"
+    exit "$status"
+  fi
   say "removed $FILE and set disablesleep to 0."
   exit 0
 fi

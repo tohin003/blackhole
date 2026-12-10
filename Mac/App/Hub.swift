@@ -1,4 +1,5 @@
 import AppKit
+import LocalAuthentication
 import Network
 import Observation
 import UserNotifications
@@ -151,14 +152,16 @@ final class Hub {
 
     private func networkChanged() {
         let seen = LANAddresses.tailnet()
-        guard seen != tailnetSeen else { return }
+        // Also while an address isn't listened on: the last round of asking may have given up.
+        guard seen != tailnetSeen || Retry.tailnet(interfaces: seen, listening: listening, attempt: 0) != nil else { return }
         tailnetSeen = seen
         followTailnet()
     }
 
     /// Asks Tailscale for this Mac's tailnet address and listens on it. Tailscale may put its address on the interface
     /// well before its CLI answers with it (at login): while the interface has an address the hub doesn't listen on,
-    /// it asks again, soon and then less often (`Retry.tailnet`), and stops once it listens there or the address goes.
+    /// it asks again, soon and then less often (`Retry.tailnet`), and stops once it listens there, the address goes,
+    /// or after ten minutes; the next change of the network starts it again.
     private func followTailnet() {
         tailnetCheck?.cancel()
         tailnetCheck = Task { [weak self] in
@@ -169,7 +172,12 @@ final class Hub {
                 guard !Task.isCancelled else { return }
                 self.bind()
                 let seen = LANAddresses.tailnet()
-                guard let wait = Retry.tailnet(interfaces: seen, listening: self.listening, attempt: attempt) else { return }
+                guard let wait = Retry.tailnet(interfaces: seen, listening: self.listening, attempt: attempt) else {
+                    if attempt > 0, !seen.isEmpty, !seen.contains(where: self.listening.contains) {
+                        Log.warn("hub: Tailscale still doesn't say \(seen.joined(separator: ", ")): asking again when the network changes")
+                    }
+                    return
+                }
                 if attempt == 0 {
                     Log.info("hub: Tailscale's interface has \(seen.joined(separator: ", ")), which it doesn't say yet: asking again")
                 }
@@ -214,14 +222,11 @@ final class Hub {
     // MARK: Clients
 
     private func register(_ client: ClientConnection) {
-        // Each connection that hasn't said hello yet costs a little (up to `ClientConnection.helloLimit`): only a few
-        // at once from one address (a phone opens three), so one device knocking can't keep the others out, and a few
-        // dozen in all, so many addresses can't add up to much.
+        // Each connection that hasn't said hello yet costs a little (up to `ClientConnection.helloLimit`).
         let waiting = clients.values.filter { $0.channel == .unknown }
-        guard waiting.count < 32, waiting.filter({ $0.remote == client.remote }).count < 8 else {
-            Log.warn("hub: refused \(client.remote): too many connections waiting to say hello")
-            client.close()
-            return
+        if let index = ClientConnection.toClose(forNewcomerFrom: client.remote, waiting: waiting.map { (remote: $0.remote, opened: $0.opened) }) {
+            Log.warn("hub: closed \(waiting[index].remote)'s oldest connection waiting to say hello, to make room for \(client.remote)")
+            waiting[index].close()
         }
         clients[client.id] = client
         client.onFrame = { [weak self] client, frame in
@@ -402,6 +407,25 @@ final class Hub {
     /// A display came or went, so the privacy screen has new windows: the streams leave those out instead.
     private func privacyScreenMoved() {
         Task { await screen.hide(windows: curtain.windowIDs) }
+    }
+
+    /// "Unlock…" in the menu. With the curtain up, its own unlock. With the lock stored but not up yet (`Retry.lock`)
+    /// there is no curtain to unlock on: the system's Touch ID or password panel, after which the stored lock goes,
+    /// so the retry stops, and a curtain that came up meanwhile goes down.
+    func unlockAtTheMac() {
+        if curtain.isOn {
+            curtain.beginUnlocking()
+            return
+        }
+        Task {
+            let context = LAContext()
+            guard (try? await context.evaluatePolicy(.deviceOwnerAuthentication,
+                                                     localizedReason: "turn off the privacy screen")) == true,
+                  config.locked else { return }
+            Log.info("privacy screen: unlocked at the Mac from the menu")
+            curtain.hide()
+            privacyScreenUnlocked()
+        }
     }
 
     private func privacyScreenUnlocked() {

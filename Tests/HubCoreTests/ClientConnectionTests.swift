@@ -138,6 +138,46 @@ struct ClientConnectionTests {
         #expect(try hub.frames.first?.params?.decode(ClipboardText.self).text == text)
     }
 
+    // MARK: Waiting for hello
+
+    typealias Waiting = [(remote: String, opened: ContinuousClock.Instant)]
+    static let start = ContinuousClock.now
+    static func at(_ second: Int) -> ContinuousClock.Instant { start + .seconds(second) }
+    static func from(_ remote: String, _ seconds: [Int]) -> Waiting { seconds.map { (remote: remote, opened: at($0)) } }
+
+    @Test func aNewcomerTakesTheSlotOfTheOldestFromTheAddressHoldingTheMost() {
+        // 32 wait: one address holds 8, six others hold 4 each and opened earlier.
+        var waiting = Self.from("100.64.0.9", Array(10..<18))
+        for address in 0..<6 { waiting += Self.from("100.64.1.\(address)", Array(0..<4)) }
+        let index = ClientConnection.toClose(forNewcomerFrom: "100.64.0.2", waiting: waiting)
+        #expect(index.map { waiting[$0].remote } == "100.64.0.9")
+        #expect(index.map { waiting[$0].opened } == Self.at(10), "its oldest")
+        // One fewer: there is room, and nobody is closed.
+        #expect(ClientConnection.toClose(forNewcomerFrom: "100.64.0.2", waiting: Array(waiting.dropLast())) == nil)
+    }
+
+    @Test func whenSeveralAddressesHoldTheMostTheOldestOfThemGoes() {
+        // Twenty addresses hold one each (the oldest of all among them); two hold six each.
+        var waiting = Waiting()
+        for address in 0..<20 { waiting += Self.from("100.64.2.\(address)", [address]) }
+        waiting += Self.from("100.64.0.5", Array(30..<36))
+        waiting += Self.from("100.64.0.6", [25, 27, 29, 31, 33, 35])
+        let index = ClientConnection.toClose(forNewcomerFrom: "100.64.3.1", waiting: waiting)
+        #expect(index.map { waiting[$0].remote } == "100.64.0.6")
+        #expect(index.map { waiting[$0].opened } == Self.at(25))
+    }
+
+    @Test func aNewcomerWhoseAddressIsFullClosesItsOwnOldest() {
+        // Its address holds 8, the most one may; another holds 8 that opened earlier; there is room in all.
+        var waiting = Self.from("100.64.0.8", Array(0..<8))
+        waiting += Self.from("100.64.0.7", Array(10..<18))
+        let index = ClientConnection.toClose(forNewcomerFrom: "100.64.0.7", waiting: waiting)
+        #expect(index.map { waiting[$0].remote } == "100.64.0.7")
+        #expect(index.map { waiting[$0].opened } == Self.at(10))
+        // Below its limit, with room in all: nobody.
+        #expect(ClientConnection.toClose(forNewcomerFrom: "100.64.0.7", waiting: Array(waiting.dropLast())) == nil)
+    }
+
     // MARK: Going quiet
 
     @Test func aPhoneThatStopsAnsweringWhileHoldingKeysIsClosed() async throws {

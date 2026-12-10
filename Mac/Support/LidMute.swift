@@ -49,10 +49,12 @@ struct LidMute {
         }
     }
 
-    /// A phone set the mute (`mac.levels`) while the lid keeps it muted: the mute is theirs from now on, and isn't
-    /// undone when the lid opens.
-    mutating func handOver() {
+    /// A phone set the mute of `device` (`mac.levels`, the default output) while the lid is closed. If that is the
+    /// device the lid muted, the mute is theirs from now on, and isn't undone when the lid opens; another device's
+    /// leaves the lid's to give back.
+    mutating func handOver(_ device: String?) {
         decided = true
+        guard let device, device == taken else { return }
         try? FileManager.default.removeItem(atPath: marker)
     }
 

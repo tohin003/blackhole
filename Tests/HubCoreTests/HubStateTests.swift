@@ -1,8 +1,8 @@
 import Foundation
 import Testing
 
-/// What the hub keeps on disk: the iPhone app's signing date, moved forward when the phone knows a later one, and the
-/// lock, which comes back after the hub restarts or crashes.
+/// What the hub keeps on disk: the iPhone app's signing date, filled in from the phone when nothing is recorded, and
+/// the lock, which comes back after the hub restarts or crashes.
 @Suite("Hub state on disk")
 struct HubStateTests {
     let folder = FileManager.default.temporaryDirectory.appending(path: "blackhole-state-\(UUID().uuidString)")
@@ -19,51 +19,41 @@ struct HubStateTests {
 
     static func date(_ text: String) -> Date { Stamp.parse(text)! }
 
-    @Test func recordsTheAppsDateWhenNothingIsRecorded() throws {
+    static let now = date("2026-12-10T12:00:00Z")
+
+    func record(_ date: String, _ state: String) -> Bool {
+        RenewalState.recordAppExpiry(Self.date(date), path: state, now: Self.now)
+    }
+
+    @Test func fillsInTheAppsDateWhenNothingIsRecorded() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let state = try path("state.json")
-        #expect(RenewalState.recordAppExpiry(Self.date("2026-12-17T10:20:30.750Z"), path: state))
+        #expect(record("2026-12-17T10:20:30.750Z", state))
         // Whole seconds, as renew.sh writes it and renew-check.sh reads it.
         #expect(try read(state)["profileExpires"] as? String == "2026-12-17T10:20:30Z")
         #expect(RenewalState.read(from: state)?.expiresAt == Self.date("2026-12-17T10:20:30Z"))
-        // A state file without a date gets one, and keeps the rest.
-        try Data(#"{"device": "00008110-000000000000001E"}"#.utf8).write(to: URL(fileURLWithPath: state))
-        #expect(RenewalState.recordAppExpiry(Self.date("2026-12-18T09:00:00Z"), path: state))
-        #expect(try read(state)["profileExpires"] as? String == "2026-12-18T09:00:00Z")
-        #expect(try read(state)["device"] as? String == "00008110-000000000000001E")
-    }
 
-    @Test func onlyEverMovesEarlierAndKeepsTheRest() throws {
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let state = try path("state.json")
+        // A state file without a date gets one, and every other field stays as it was.
         let original = """
         {
           "device" : "00008110-000000000000001E",
           "expiryMoved" : false,
           "installedAt" : "2026-12-10T09:00:00Z",
           "lastReason" : "auto",
-          "lastResult" : "Installed; signed until 2026-12-17 09:00:00 UTC.",
+          "lastResult" : "Installed.",
           "lastSucceeded" : true,
-          "profileExpires" : "2026-12-17T09:00:00Z",
           "version" : 1
         }
         """
         try Data(original.utf8).write(to: URL(fileURLWithPath: state))
-
-        // Later (a device signed more recently) or the same: nothing changes, so the renewal is never put off.
-        #expect(!RenewalState.recordAppExpiry(Self.date("2026-12-20T08:00:00Z"), path: state))
-        #expect(!RenewalState.recordAppExpiry(Self.date("2026-12-17T09:00:00Z"), path: state))
-        #expect(String(decoding: try #require(FileManager.default.contents(atPath: state)), as: UTF8.self) == original)
-
-        // Earlier: the date moves, every other field stays as it was.
-        #expect(RenewalState.recordAppExpiry(Self.date("2026-12-16T08:00:00Z"), path: state))
+        #expect(record("2026-12-18T09:00:00Z", state))
         let after = try read(state)
-        #expect(after["profileExpires"] as? String == "2026-12-16T08:00:00Z")
+        #expect(after["profileExpires"] as? String == "2026-12-18T09:00:00Z")
         #expect(after["device"] as? String == "00008110-000000000000001E")
         #expect(after["expiryMoved"] as? Bool == false)
         #expect(after["lastSucceeded"] as? Bool == true)
         #expect(after["installedAt"] as? String == "2026-12-10T09:00:00Z")
-        #expect(after["lastResult"] as? String == "Installed; signed until 2026-12-17 09:00:00 UTC.")
+        #expect(after["lastResult"] as? String == "Installed.")
         #expect(after["lastReason"] as? String == "auto")
         #expect(after["version"] as? Int == 1)
         #expect(after.count == 8)
@@ -73,6 +63,32 @@ struct HubStateTests {
         // Private, like renew.sh's own.
         let mode = try FileManager.default.attributesOfItem(atPath: state)[.posixPermissions] as? Int
         #expect(mode == 0o600)
+    }
+
+    @Test func aRecordedDateIsNeverChangedByAPhone() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let state = try path("state.json")
+        // Two phones say hello with different dates: the first fills the date in, the second changes nothing.
+        #expect(record("2026-12-17T09:00:00Z", state))
+        let first = FileManager.default.contents(atPath: state)
+        #expect(!record("2026-12-11T09:00:00Z", state), "sooner (another device, a wrong clock): it would renew at every check")
+        #expect(!record("2026-12-20T09:00:00Z", state), "later (another device signed since): it would put renewing off")
+        #expect(FileManager.default.contents(atPath: state) == first)
+
+        // renew.sh's own date, likewise.
+        let renewed = #"{"profileExpires" : "2026-12-17T09:00:00Z", "version" : 1}"#
+        try Data(renewed.utf8).write(to: URL(fileURLWithPath: state))
+        #expect(!record("2026-12-11T09:00:00Z", state))
+        #expect(!record("2026-12-20T09:00:00Z", state))
+        #expect(String(decoding: try #require(FileManager.default.contents(atPath: state)), as: UTF8.self) == renewed)
+    }
+
+    @Test func refusesADateThatHasPassed() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let state = try path("state.json")
+        #expect(!record("2026-12-09T12:00:00Z", state))
+        #expect(!record("2026-12-10T12:00:00Z", state), "now is not in the future")
+        #expect(FileManager.default.contents(atPath: state) == nil, "nothing written")
     }
 
     @Test func refusesAnEndDateMoreThanAYearAhead() throws {
@@ -95,7 +111,7 @@ struct HubStateTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let state = try path("state.json")
         try Data("{ half".utf8).write(to: URL(fileURLWithPath: state))
-        #expect(!RenewalState.recordAppExpiry(Self.date("2026-12-20T08:00:00Z"), path: state))
+        #expect(!record("2026-12-20T08:00:00Z", state))
         #expect(FileManager.default.contents(atPath: state) == Data("{ half".utf8))
     }
 

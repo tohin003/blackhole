@@ -70,11 +70,11 @@ extension Hub {
         }
     }
 
-    /// A phone set the mute (`mac.levels`) while the closed lid keeps it muted: the hub leaves the mute to them, and
-    /// doesn't undo it when the lid opens.
+    /// A phone set the mute (`mac.levels`) while the closed lid keeps it muted: if it is the output the lid muted, the
+    /// hub leaves the mute to them, and doesn't undo it when the lid opens (`LidMute.handOver`).
     func muteSetByPhone() {
         guard stayAwake.muteOutput else { return }
-        lidMute.handOver()
+        lidMute.handOver(SystemSoundOutputs().current)
     }
 
     /// `mac.power` sleep: stay-awake lets go first (pmset can't put a Mac to sleep while sleep is switched off),
