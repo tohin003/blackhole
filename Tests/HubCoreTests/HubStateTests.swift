@@ -70,6 +70,22 @@ struct HubStateTests {
         #expect(mode == 0o600)
     }
 
+    @Test func refusesAnEndDateMoreThanAYearAhead() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let state = try path("state.json")
+        let now = Self.date("2026-12-10T12:00:00Z")
+        #expect(!RenewalState.recordAppExpiry(now.addingTimeInterval(367 * 86_400), path: state, now: now))
+        #expect(FileManager.default.contents(atPath: state) == nil, "nothing written")
+        #expect(RenewalState.recordAppExpiry(now.addingTimeInterval(366 * 86_400), path: state, now: now))
+        #expect(try read(state)["profileExpires"] as? String == "2027-12-11T12:00:00Z")
+    }
+
+    @Test func theMenuSaysRenewalStartsWhenTheScriptDoes() {
+        // scripts/renew-check.sh renews at `hours_left <= 48`.
+        #expect(RenewalState.renewWithin == 48 * 3600)
+        #expect(RenewalState.renewsFrom(Self.date("2026-12-17T09:00:00Z")) == Self.date("2026-12-15T09:00:00Z"))
+    }
+
     @Test func leavesAFileItCantReadAlone() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let state = try path("state.json")

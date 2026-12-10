@@ -50,7 +50,8 @@ struct RenewalSection: View {
                         hub.refreshRenewal()
                     }))
                     .toggleStyle(.checkbox)
-                    .help("Renews by itself within 30 hours of the end date, whenever the iPhone is reachable.")
+                    .help("Renews by itself within \(Int(RenewalState.renewWithin / 3600)) hours of the end date, "
+                          + "whenever the iPhone is reachable.")
                 }
                 .controlSize(.small)
             }
@@ -114,7 +115,7 @@ enum RenewalWords {
         if renewal.lastSucceeded == false, let last = renewal.lastAttempt, now.timeIntervalSince(last) < 45 * 60 {
             return "Tries again after \(last.addingTimeInterval(45 * 60).formatted(date: .omitted, time: .shortened))"
         }
-        let start = expires.addingTimeInterval(-30 * 3600)
+        let start = RenewalState.renewsFrom(expires)
         if start > now { return "Renews by itself from \(moment(start, now: now))" }
         if case .unreachable = reach { return "Renews when your iPhone is reachable" }
         return "Renews at the next check (every 30 minutes)"

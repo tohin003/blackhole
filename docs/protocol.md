@@ -137,9 +137,16 @@ The Mac pushes the `hub` event to every control connection when something a phon
 - `click` with `clickCount` 2 or 3 is the second or third click of a run.
 - `dragStart`, `dragMove`, `dragEnd` are a live drag. Any other input while one is under way ends it first.
 - `type` types `text`. `key` presses one named key (`return`, `escape`, `tab`, `delete`, `space`, the arrows, letters and digits) with `modifiers` (`cmd`, `shift`, `option`, `control`, `fn`).
-- `keyDown`, `keyUp` (with `keyCode`, a macOS virtual key code, and `isRepeat?`) and `systemKey` (with `systemKey`: `brightnessUp`, `brightnessDown`, `keyboardBrightnessUp`, `keyboardBrightnessDown`, `missionControl`, `launchpad`, `playPause`, `next`, `previous`, `mute`, `volumeUp`, `volumeDown`, `eject`) are defined in the types. At the last commit when this page was written (`5f51356`) the Mac does not handle them; input injection was being rebuilt, so update this paragraph when that lands. It answers `bad_request` ("doesn't handle … yet: update it on the Mac"). Until it does, the held-modifier behaviour below is a plan, not a feature.
+- `keyDown`, `keyUp` (with `keyCode`, a macOS virtual key code, and `isRepeat?`) and `systemKey` (with `systemKey`: `brightnessUp`, `brightnessDown`, `keyboardBrightnessUp`, `keyboardBrightnessDown`, `missionControl`, `launchpad`, `playPause`, `next`, `previous`, `mute`, `volumeUp`, `volumeDown`, `eject`) are one key going down, coming up, or one press of a media or system key. `next` and `previous` are the fast-forward and rewind keys; `missionControl` and `launchpad` open Mission Control and the Apps view.
+- The Mac answers `OKResult` once the input is queued, not once it is posted. Input from one connection is posted in exactly the order it arrived, whatever its kind. A missing Accessibility permission, an unknown key name, an unknown `systemKey` and a missing `keyCode` are still answered as errors at once.
 
-Planned, not implemented in the Mac: modifier keys are keys too (command 55 and 54, shift 56 and 60, option 58 and 61, control 59 and 62, fn 63, caps lock 57). The Mac would keep, per phone, the modifiers it holds, apply them to that phone's keys, clicks, drags and scrolls, and release every key it still holds when the phone disconnects. `type` text would always be typed plain. Order between `type`, `keyDown` and `keyUp` from one phone must be kept.
+Modifier keys are keys too (command 55 and 54, shift 56 and 60, option 58 and 61, control 59 and 62, fn 63, caps lock 57). The Mac keeps, per connection, the keys it holds (`HeldKeys`):
+
+- A connection's held modifiers go on its other keys, clicks, drags and scrolls. `type` text is always typed plain, whatever is held: for a shortcut send `keyDown`/`keyUp`, or `key` with `modifiers`.
+- A second `keyDown` for a key the connection already holds is a repeat. `isRepeat` for a key it does not hold does nothing, and so does a `keyUp` for one.
+- A key is down on the Mac while any connection holds it: it goes down once and comes up once.
+- When the connection closes, every key it holds comes up. After reconnecting, the phone sends `keyDown` again for anything still held.
+- Keys do not end a live drag (option pressed during a drag belongs to it). Caps lock is held, not latched.
 
 ## Binary messages
 

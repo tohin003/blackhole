@@ -28,6 +28,30 @@ extension Hub {
         }
     }
 
+    /// `screen.input`, as it arrives: queued on the Mac's input queue in the order the phone sent it, and answered once
+    /// queued, not once posted.
+    func input(_ frame: ClientFrame, from client: ClientConnection, received: UInt64) {
+        do {
+            let input = try params(frame, ScreenInputParams.self)
+            // Right-clicks and double clicks are logged: they're rare, and a double-tap and hold the phone didn't take
+            // for one (a right-click instead of a pick-up) shows in the log beside the drags.
+            switch input.action {
+            case .rightClick:
+                Log.info("input: a right-click on display \(input.displayId)")
+            case .doubleClick:
+                Log.info("input: a double click on display \(input.displayId)")
+            case .click where (input.clickCount ?? 1) >= 2:
+                Log.info("input: a \((input.clickCount ?? 1) == 2 ? "double" : "triple") click on display \(input.displayId)")
+            default:
+                break
+            }
+            try MacInput.mac.handle(input, from: client.id, received: received)
+            client.respond(frame.id, OKResult())
+        } catch {
+            client.fail(frame.id, error)
+        }
+    }
+
     private func route(_ frame: ClientFrame, client: ClientConnection) async throws {
         let id = frame.id
         switch frame.method {
@@ -70,44 +94,6 @@ extension Hub {
 
         case Method.screenDisplays:
             client.respond(id, Spaces.displays())
-
-        case Method.screenInput:
-            let input = try params(frame, ScreenInputParams.self)
-            switch input.action {
-            case .keyDown, .keyUp, .systemKey:
-                throw WireError.badRequest("This Mac's Blackhole doesn't handle \(input.action.rawValue) yet: update it on the Mac.")
-            case .dragStart, .dragMove, .dragEnd:
-                guard InputInjector.trusted else {
-                    throw WireError(code: "accessibility", message: "Allow Blackhole in System Settings › Privacy & Security › Accessibility to control the Mac.")
-                }
-                let point = InputInjector.point(display: CGDirectDisplayID(input.displayId), x: input.x ?? 0.5, y: input.y ?? 0.5)
-                switch input.action {
-                case .dragStart:
-                    // A pick-up's press waits for the finger to move, so Finder sees a press and a drag together.
-                    mouseDrag.start(at: point, by: client.id,
-                                    how: input.pickedUp.map { $0 ? "picked up by a hold" : "moving" } ?? "an older phone",
-                                    pressOnMove: input.pickedUp == true)
-                case .dragMove: mouseDrag.move(to: point, by: client.id)
-                default: mouseDrag.end(at: point, by: client.id)
-                }
-            default:
-                // A drag still under way (its end got lost) ends before anything else happens.
-                mouseDrag.interrupt()
-                // Right-clicks and double clicks are logged: they're rare, and a double-tap and hold the phone didn't
-                // take for one (a right-click instead of a pick-up) shows in the log beside the drags.
-                switch input.action {
-                case .rightClick:
-                    Log.info("input: a right-click on display \(input.displayId)")
-                case .doubleClick:
-                    Log.info("input: a double click on display \(input.displayId)")
-                case .click where (input.clickCount ?? 1) >= 2:
-                    Log.info("input: a \((input.clickCount ?? 1) == 2 ? "double" : "triple") click on display \(input.displayId)")
-                default:
-                    break
-                }
-                try InputInjector.perform(input)
-            }
-            client.respond(id, OKResult())
 
         case Method.screenSpace:
             let space = try params(frame, ScreenSpaceParams.self)

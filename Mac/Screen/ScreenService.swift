@@ -376,6 +376,7 @@ final class ScreenService {
 
     private func deliver(_ frame: ScreenStreamer.VideoFrame, to key: StreamKey) {
         guard var pace = pacing[key] else { return }
+        StageTimes.shared.record(.handoff, since: frame.encodedAt)
         let now = ContinuousClock.now
         let summary = VideoPacing.Frame(flags: frame.flags, sequence: frame.sequence, ltrToken: frame.ltrToken)
         pace.produced(summary)
@@ -474,6 +475,7 @@ final class ScreenService {
                     + "\(Self.reportEvery); \(String(format: "%.1f", Double(bitrate) / 1_000_000)) Mbit/s of "
                     + "\(String(format: "%.1f", Double(pace.target) / 1_000_000))\(received)\(udp)")
             }
+            if let stages = StageTimes.shared.reportIfDue() { Log.info("screen: \(stages)") }
             lastReport[key] = now
         } else if lastReport[key] == nil {
             lastReport[key] = now

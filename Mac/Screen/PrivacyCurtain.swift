@@ -241,7 +241,7 @@ final class PrivacyCurtain {
         guard !Task.isCancelled, let display = window.displayID else { return }
         let bounds = CGDisplayBounds(display)
         let pointer = CGEvent(source: nil)?.location
-        InputInjector.click(at: CGPoint(x: bounds.midX, y: bounds.midY), button: .left, count: 1, flags: [])
+        MacInput.mac.post(InputInjector.click(at: CGPoint(x: bounds.midX, y: bounds.midY), button: .left, count: 1, flags: []))
         let came = await becomesActive(within: .milliseconds(600))
         window.makeKeyAndOrderFront(nil)
         // The click moved the (hidden) pointer: put it back where the phone left it.

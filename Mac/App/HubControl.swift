@@ -40,7 +40,7 @@ extension Hub {
     func updateStayAwake(retry: Bool = false) {
         stayAwake = StayAwakePolicy.decide(.init(enabled: config.stayAwake, armed: sleepArmed ?? false,
                                                  lidClosed: power.lidClosed, power: power.power,
-                                                 sleepRequested: sleepRequested),
+                                                 sleepRequested: sleepRequested, displayInUse: power.displayInUse),
                                            wasPaused: stayAwake.batteryPaused)
         power.watchBatteryLevel = stayAwake.active && !power.power.onAC
         // Never on a Mac without a lid; while unarmed, only when asked to try again.

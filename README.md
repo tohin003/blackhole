@@ -153,7 +153,7 @@ It asks for the Mac's password and writes `/etc/sudoers.d/blackhole`. The rule l
 - See what it would write: `scripts/enable-lid-awake.sh --dry-run`.
 - Undo it: `scripts/enable-lid-awake.sh --remove` deletes the rule and sets `disablesleep` back to 0.
 
-While it is working, the Mac does not sleep when the lid closes. The Mac's speakers are muted while the lid is closed and the Mac is kept awake; the sound still reaches the phone. When the lid opens, the speakers go back as they were.
+While it is working, the Mac does not sleep when the lid closes. The Mac's speakers are muted while the lid is closed, the Mac is kept awake and no external display is connected; the sound still reaches the phone. When the lid opens, the speakers go back as they were.
 
 To protect a laptop in a bag, it lets the Mac sleep normally when it is on battery at 10% or less, until it charges or is back over 15%.
 
@@ -192,8 +192,7 @@ The Mac's log is `~/Library/Logs/Blackhole/hub.log`. The Logs button in the menu
 
 **No sound.** The Mac's sound needs the same Screen Recording permission. Also check the phone is not muted. Muting the Mac's own speakers does not silence the phone.
 
-**Clicks, typing or scrolling do nothing.** Accessibility is not allowed. Allow Blackhole in System Settings › Privacy & Security › Accessibility. If the Mac answers that it "doesn't handle keyDown yet: update it on the Mac", this build of the Mac does not handle key down, key up and media keys yet. Update the Mac app with `scripts/install-mac.sh`.
-
+**Clicks, typing or scrolling do nothing.** Accessibility is not allowed. Allow Blackhole in System Settings › Privacy & Security › Accessibility.
 **The iPhone app stopped opening after 7 days.** The signing ran out. Plug the iPhone in, unlock it, and run `scripts/renew.sh` on the first Mac, or choose Renew Now in its menu. Read why renewal did not happen in `~/Library/Logs/Blackhole/renew.log`. The usual causes: Xcode is signed out of your Apple ID (Xcode › Settings › Accounts), the iPhone was not reachable, or the Mac was asleep or logged out.
 
 **The lid-closed Mac went to sleep.**

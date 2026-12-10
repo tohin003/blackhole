@@ -3,8 +3,9 @@ import Foundation
 /// "Stay awake with the lid closed": whether lid-close sleep should be switched off now, whether the speakers should
 /// be muted, and what to tell the phone. macOS only keeps a closed laptop awake with sleep switched off altogether
 /// (`pmset disablesleep`), and that has to be set before the lid closes, so it is on whenever the setting is on and
-/// nothing below holds it back. A Mac that can't sleep in a bag gets hot and flat: on battery at or under 10% it
-/// sleeps normally again until it charges or is back over 15%.
+/// nothing below holds it back. The speakers are muted while the lid is closed, unless a display is in use at the Mac
+/// (someone working on an external display with the lid closed). A Mac that can't sleep in a bag gets hot and flat:
+/// on battery at or under 10% it sleeps normally again until it charges or is back over 15%.
 struct StayAwakePolicy: Equatable {
     struct Input: Equatable {
         /// The setting.
@@ -16,13 +17,15 @@ struct StayAwakePolicy: Equatable {
         var power: PowerInfo
         /// A sleep asked for from the phone is under way.
         var sleepRequested = false
+        /// A display other than the built-in one is connected.
+        var displayInUse = false
     }
 
     /// Switch lid-close sleep off (the hub asks for this even before it knows it is armed: the answer tells it).
     var disableSleep: Bool
     /// Sleep is off now (asked for and armed).
     var active: Bool
-    /// Mute the output: the lid is closed while sleep is off.
+    /// Mute the output: the lid is closed while sleep is off, and no display is in use.
     var muteOutput: Bool
     /// The battery floor holds it back; carry it into the next decision.
     var batteryPaused: Bool
@@ -50,7 +53,8 @@ struct StayAwakePolicy: Equatable {
                 note = "Needs one-time setup on the Mac"
             }
         }
-        return StayAwakePolicy(disableSleep: disable, active: active, muteOutput: active && input.lidClosed == true,
+        return StayAwakePolicy(disableSleep: disable, active: active,
+                               muteOutput: active && input.lidClosed == true && !input.displayInUse,
                                batteryPaused: paused, note: note)
     }
 }

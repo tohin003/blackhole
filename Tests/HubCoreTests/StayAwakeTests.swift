@@ -9,9 +9,18 @@ struct StayAwakeTests {
     static func battery(_ percent: Int) -> PowerInfo { PowerInfo(batteryPercent: percent, charging: false, onAC: false) }
 
     func decide(enabled: Bool = true, armed: Bool = true, lid: Bool? = false, power: PowerInfo = ac,
-                sleeping: Bool = false, wasPaused: Bool = false) -> StayAwakePolicy {
-        StayAwakePolicy.decide(.init(enabled: enabled, armed: armed, lidClosed: lid, power: power, sleepRequested: sleeping),
+                sleeping: Bool = false, display: Bool = false, wasPaused: Bool = false) -> StayAwakePolicy {
+        StayAwakePolicy.decide(.init(enabled: enabled, armed: armed, lidClosed: lid, power: power, sleepRequested: sleeping,
+                                     displayInUse: display),
                                wasPaused: wasPaused)
+    }
+
+    @Test func aDisplayInUseAtTheMacKeepsItsSound() {
+        let closed = decide(lid: true, display: true)
+        #expect(closed.disableSleep && closed.active && !closed.muteOutput,
+                "the lid is closed but someone works at an external display")
+        #expect(decide(lid: true, display: false).muteOutput)
+        #expect(!decide(lid: false, display: true).muteOutput)
     }
 
     @Test func onAndSetUpItKeepsTheMacAwake() {

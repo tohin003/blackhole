@@ -13,9 +13,7 @@ final class AudioService {
                                            magicCookie: Data())
 
     private var streamer: AudioStreamer?
-    /// Each WebSocket codec's format, while capturing.
-    private var formats: [String: MacAudioFormat]?
-    private var starting: Task<[String: MacAudioFormat], Error>?
+    private var starting: Task<AudioStreamer, Error>?
     /// AAC over the WebSocket, each with the codec it takes and whether it takes capture times.
     private var listeners: [UUID: (client: ClientConnection, codec: String, timed: Bool)] = [:]
     private var sequence: UInt32 = 0
@@ -53,9 +51,9 @@ final class AudioService {
             listeners[client.id] = (client, ask?.codecs.first ?? MacAudioCodec.aacLC, ask?.timed == true)
             outputs.setCodecs(Set(listeners.values.map(\.codec)))
         }
-        let formats: [String: MacAudioFormat]
+        let streamer: AudioStreamer
         do {
-            formats = try await capture()
+            streamer = try await capture()
         } catch {
             forget(client)
             throw error
@@ -64,8 +62,13 @@ final class AudioService {
             Log.info("sound: \(client.device) gets Opus over UDP")
             return Self.opusFormat
         }
-        let codec = (ask?.codecs ?? [MacAudioCodec.aacLC]).first { formats[$0] != nil } ?? MacAudioCodec.aacLC
-        guard var format = formats[codec] else { throw WireError.failed("The Mac's sound encoder couldn't start.") }
+        // The phone's first choice that starts, else AAC-LC.
+        var chosen: (codec: String, format: MacAudioFormat)?
+        for codec in (ask?.codecs ?? []) + [MacAudioCodec.aacLC] where chosen == nil {
+            if let format = await streamer.format(codec) { chosen = (codec, format) }
+        }
+        guard let (codec, chosenFormat) = chosen else { throw WireError.failed("The Mac's sound encoder couldn't start.") }
+        var format = chosenFormat
         let timed = ask?.timed == true
         format.timed = timed ? true : nil
         if listeners[client.id] != nil { listeners[client.id] = (client, codec, timed) }
@@ -74,9 +77,9 @@ final class AudioService {
         return format
     }
 
-    /// The capture, started if it isn't running; answers its codecs' formats.
-    private func capture() async throws -> [String: MacAudioFormat] {
-        if let formats, streamer != nil { return formats }
+    /// The capture, started if it isn't running.
+    private func capture() async throws -> AudioStreamer {
+        if let streamer { return streamer }
         if let starting { return try await starting.value }
         let streamer = AudioStreamer(outputs: outputs)
         streamer.onPackets = { [weak self] packets in
@@ -85,19 +88,21 @@ final class AudioService {
         streamer.onStop = { [weak self, weak streamer] _ in
             Task { @MainActor in self?.stopped(streamer) }
         }
-        let start = Task { try await streamer.start() }
+        let start = Task {
+            try await streamer.start()
+            return streamer
+        }
         starting = start
         defer { starting = nil }
         do {
-            let formats = try await start.value
+            _ = try await start.value
             // Everyone left, or the live screen was turned off, while it started.
             guard enabled, everyone else {
                 await streamer.stop()
                 throw WireError(code: "stopped", message: "The Mac's sound was turned off.")
             }
             self.streamer = streamer
-            self.formats = formats
-            return formats
+            return streamer
         } catch {
             if let wire = error as? WireError { throw wire }
             throw WireError.failed("The Mac's sound couldn't be captured: \(error.localizedDescription)")
@@ -128,7 +133,6 @@ final class AudioService {
     }
 
     private func stopCapture() {
-        formats = nil
         guard let streamer else { return }
         self.streamer = nil
         Task { await streamer.stop() }
@@ -138,7 +142,6 @@ final class AudioService {
     private func stopped(_ streamer: AudioStreamer?) {
         guard let streamer, streamer === self.streamer else { return }
         self.streamer = nil
-        formats = nil
         let gone = listeners.values.map(\.client) + Array(opusListeners.values)
         listeners.removeAll()
         opusListeners.removeAll()

@@ -41,20 +41,8 @@ final class AudioStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         self.outputs = outputs
     }
 
-    /// Starts capturing; answers each WebSocket codec's format (its magic cookie is fixed per encoder).
-    func start() async throws -> [String: MacAudioFormat] {
-        var formats: [String: MacAudioFormat] = [:]
-        var made: [String: MacAudioEncoder] = [:]
-        for codec in [MacAudioCodec.aacELD, MacAudioCodec.aacLC] {
-            do {
-                let encoder = try MacAudioEncoder(codec: codec, sampleRate: Double(Self.sampleRate), channels: Self.channels)
-                made[codec] = encoder
-                formats[codec] = encoder.format
-            } catch {
-                Log.warn("sound: no \(codec) encoder: \(error.localizedDescription)")
-            }
-        }
-        guard made[MacAudioCodec.aacLC] != nil else { throw WireError.failed("The Mac's sound encoder couldn't start.") }
+    /// Starts capturing. The AAC encoders start when a phone on the WebSocket asks for one (`format(_:)`).
+    func start() async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first
         else { throw WireError.notFound("The Mac has no display to capture its sound with.") }
@@ -74,15 +62,31 @@ final class AudioStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         // The picture nobody reads still needs somewhere to go.
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         queue.sync {
-            encoders = made.mapValues { encoder in
-                (encoder, SampleClock(sampleRate: Double(Self.sampleRate), leadingFrames: encoder.leadingFrames), 0)
-            }
+            encoders = [:]
             opus = nil
         }
         try await stream.startCapture()
         self.stream = stream
-        Log.info("sound: capturing the Mac's sound (AAC-ELD, AAC-LC and Opus, \(Self.sampleRate / 1000) kHz)")
-        return formats
+        Log.info("sound: capturing the Mac's sound (\(Self.sampleRate / 1000) kHz)")
+    }
+
+    /// An AAC codec's format (its magic cookie is fixed per encoder), its encoder started if none runs; nil if it
+    /// won't start. It encodes while `outputs` lists the codec, and goes with the capture.
+    func format(_ codec: String) async -> MacAudioFormat? {
+        await withCheckedContinuation { done in
+            queue.async { [self] in
+                if let running = encoders[codec] { return done.resume(returning: running.encoder.format) }
+                do {
+                    let encoder = try MacAudioEncoder(codec: codec, sampleRate: Double(Self.sampleRate), channels: Self.channels)
+                    let clock = SampleClock(sampleRate: Double(Self.sampleRate), leadingFrames: encoder.leadingFrames)
+                    encoders[codec] = (encoder, clock, 0)
+                    done.resume(returning: encoder.format)
+                } catch {
+                    Log.warn("sound: no \(codec) encoder: \(error.localizedDescription)")
+                    done.resume(returning: nil)
+                }
+            }
+        }
     }
 
     func stop() async {

@@ -128,6 +128,9 @@ targets:
       - path: Mac/Screen/SpaceSwitcher.swift
       - path: Mac/Screen/DisplayBlackout.swift
       - path: Mac/Screen/MouseDrag.swift
+      - path: Mac/Screen/HeldKeys.swift
+      - path: Mac/Screen/MacInput.swift
+      - path: Mac/Support/StageTimes.swift
       - path: Mac/Support/HubConfig.swift
       - path: Mac/Support/Log.swift
       - path: Mac/Support/RenewalState.swift

@@ -210,10 +210,19 @@ enum ConnectPolicy {
     }
 }
 
-/// The Mac's private LAN addresses (only used when the config turns LAN listening on).
+/// The Mac's private LAN addresses (only used when the config turns LAN listening on), and its tailnet ones.
 enum LANAddresses {
     static func current() -> [String] {
-        var addresses: [String] = []
+        ipv4().filter { $0.interface.hasPrefix("en") && isPrivate($0.address) }.map(\.address)
+    }
+
+    /// The tailnet addresses on this Mac's interfaces (Tailscale's own): a cheap look, without its CLI.
+    static func tailnet() -> [String] {
+        ipv4().map(\.address).filter(ConnectPolicy.isTailnet).sorted()
+    }
+
+    private static func ipv4() -> [(interface: String, address: String)] {
+        var addresses: [(interface: String, address: String)] = []
         var pointer: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&pointer) == 0, let first = pointer else { return [] }
         defer { freeifaddrs(pointer) }
@@ -221,13 +230,11 @@ enum LANAddresses {
         while let entry = cursor {
             defer { cursor = entry.pointee.ifa_next }
             guard let address = entry.pointee.ifa_addr, address.pointee.sa_family == UInt8(AF_INET) else { continue }
-            let name = String(cString: entry.pointee.ifa_name)
-            guard name.hasPrefix("en") else { continue }
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             if getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0,
                            NI_NUMERICHOST) == 0 {
                 let text = String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-                if isPrivate(text) { addresses.append(text) }
+                addresses.append((String(cString: entry.pointee.ifa_name), text))
             }
         }
         return addresses

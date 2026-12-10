@@ -8,9 +8,9 @@ import Testing
 struct MouseDragTests {
     final class FakePoster: MouseEventPoster {
         var events: [String] = []
-        func down(at point: CGPoint) { events.append("down \(Int(point.x)),\(Int(point.y))") }
-        func dragged(to point: CGPoint) { events.append("drag \(Int(point.x)),\(Int(point.y))") }
-        func up(at point: CGPoint) { events.append("up \(Int(point.x)),\(Int(point.y))") }
+        func down(at point: CGPoint, flags: CGEventFlags) { events.append("down \(Int(point.x)),\(Int(point.y))") }
+        func dragged(to point: CGPoint, flags: CGEventFlags) { events.append("drag \(Int(point.x)),\(Int(point.y))") }
+        func up(at point: CGPoint, flags: CGEventFlags) { events.append("up \(Int(point.x)),\(Int(point.y))") }
     }
 
     let phone = UUID(), other = UUID()

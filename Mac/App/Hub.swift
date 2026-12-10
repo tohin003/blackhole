@@ -1,4 +1,5 @@
 import AppKit
+import Network
 import Observation
 import UserNotifications
 
@@ -12,8 +13,6 @@ final class Hub {
     let token: String
     let tailnet = TailnetGuard()
     let screen = ScreenService()
-    /// A phone's live drag (double-tap and drag): the Mac's button never stays down after it.
-    let mouseDrag = MouseDragSession(poster: SystemMousePoster())
     let audio = AudioService()
     /// The picture and sound over UDP, for phones that set it up.
     @ObservationIgnored let media = MediaTransport()
@@ -42,9 +41,18 @@ final class Hub {
     @ObservationIgnored private var pushed: PushedState?
     @ObservationIgnored private var server: HubServer?
     @ObservationIgnored private var clients: [UUID: ClientConnection] = [:]
+    /// Interface changes, and the tailnet addresses they last left (Tailscale's own interface): the CLI is asked again
+    /// only when those change.
+    @ObservationIgnored private var network: NWPathMonitor?
+    @ObservationIgnored private var tailnetSeen: [String] = []
+    @ObservationIgnored private var tailnetCheck: Task<Void, Never>?
+    /// renew.sh's folder, watched for its state, its lock and the automatic-renewal switch; and a look again in a
+    /// minute while a renewal runs.
+    @ObservationIgnored private var renewalWatch: DispatchSourceFileSystemObject?
+    @ObservationIgnored private var renewalRecheck: Task<Void, Never>?
     private(set) var connectedDevices: [String] = []
     private(set) var listening: [String] = []
-    /// The iPhone app's signing (renew.sh's state), read again every minute and after any renewal action.
+    /// The iPhone app's signing (renew.sh's state), read again whenever its folder changes.
     private(set) var renewal: RenewalInfo?
 
     init() {
@@ -115,28 +123,71 @@ final class Hub {
             }
         }
 
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
-            while !Task.isCancelled {
-                guard let self else { return }
-                self.refreshRenewal()
-                try? await Task.sleep(for: .seconds(60))
-            }
-        }
+        watchRenewal()
+        refreshRenewal()
 
         let server = HubServer(port: config.port, tailnet: tailnet)
         server.onConnection = { [weak self] client in self?.register(client) }
         self.server = server
         Task {
+            tailnetSeen = LANAddresses.tailnet()
             await tailnet.refresh()
             bind()
-            // Follow Tailscale coming up, going down or changing address.
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(20))
-                if await tailnet.refresh() { bind() }
-            }
+            followNetwork()
         }
         Log.info("hub: started, version \(Self.version)")
+    }
+
+    /// Follows Tailscale coming up, going down or changing address, which shows as a change of the interfaces.
+    private func followNetwork() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] _ in
+            MainActor.assumeIsolated { self?.networkChanged() }
+        }
+        monitor.start(queue: .main)
+        network = monitor
+    }
+
+    private func networkChanged() {
+        let seen = LANAddresses.tailnet()
+        guard seen != tailnetSeen else { return }
+        tailnetSeen = seen
+        tailnetCheck?.cancel()
+        tailnetCheck = Task { [weak self] in
+            // Tailscale may put its address on the interface a moment before its CLI answers with it: a few tries.
+            for attempt in 0..<3 {
+                if attempt > 0 { try? await Task.sleep(for: .seconds(5)) }
+                guard let self, !Task.isCancelled else { return }
+                if await self.tailnet.refresh() { self.bind() }
+                if self.tailnet.ipv4.map(seen.contains) ?? seen.isEmpty { return }
+            }
+        }
+    }
+
+    private func watchRenewal() {
+        let folder = (HubPaths.renewState as NSString).deletingLastPathComponent
+        let descriptor = open(folder, O_EVTONLY)
+        guard descriptor >= 0 else {
+            Log.warn("renew: can't watch \(folder): the renewal shows what it was until the menu opens")
+            return
+        }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor,
+                                                               eventMask: [.write, .delete, .rename], queue: .main)
+        source.setEventHandler { [weak self, weak source] in
+            MainActor.assumeIsolated {
+                guard let self, let source else { return }
+                // The folder itself went (an uninstall, a reinstall): watch the new one.
+                if !source.data.isDisjoint(with: [.delete, .rename]) {
+                    source.cancel()
+                    HubPaths.prepare()
+                    self.watchRenewal()
+                }
+                self.refreshRenewal()
+            }
+        }
+        source.setCancelHandler { close(descriptor) }
+        source.resume()
+        renewalWatch = source
     }
 
     private func bind() {
@@ -158,13 +209,18 @@ final class Hub {
         clients[client.id] = client
         client.onFrame = { [weak self] client, frame in
             guard let self else { return }
+            // Input goes to the input queue as it arrives, with no task in between, so it keeps the phone's order.
+            if frame.method == Method.screenInput, client.channel != .unknown {
+                self.input(frame, from: client, received: DispatchTime.now().uptimeNanoseconds)
+                return
+            }
             Task { await self.handle(frame, from: client) }
         }
         client.onClose = { [weak self] client in
             guard let self else { return }
             self.screen.stopWatching(client: client)
             self.curtain.watched = self.screen.isWatched
-            self.mouseDrag.clientLeft(client.id)
+            MacInput.mac.phoneLeft(client.id)
             self.audio.stopListening(client: client)
             self.media.end(client)
             self.clients[client.id] = nil
@@ -243,6 +299,14 @@ final class Hub {
 
     func refreshRenewal() {
         let latest = RenewalState.read()
+        // renew.sh takes its lock away when it ends, which the folder's watch sees; one killed outright leaves it.
+        if latest?.running == true, renewalRecheck == nil {
+            renewalRecheck = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(60))
+                self?.renewalRecheck = nil
+                self?.refreshRenewal()
+            }
+        }
         guard latest != renewal else { return }
         renewal = latest
         broadcastHub()

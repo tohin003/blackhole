@@ -4,15 +4,18 @@ import IOKit.ps
 import IOKit.pwr_mgt
 import notify
 
-/// This Mac's lid and power source, kept current from the system's own notifications rather than by asking: the
-/// power manager's clamshell message (IOPM.h, `kIOPMMessageClamshellStateChange`), the power-source change
-/// (`kIOPSNotifyPowerSource`: AC or battery) and, only while `watchBatteryLevel` is on, every battery change
-/// (`kIOPSNotifyAnyPowerSource`, which fires often).
+/// This Mac's lid, power source and displays, kept current from the system's own notifications rather than by asking:
+/// the power manager's clamshell message (IOPM.h, `kIOPMMessageClamshellStateChange`), the power-source change
+/// (`kIOPSNotifyPowerSource`: AC or battery), AppKit's screen-parameters change and, only while `watchBatteryLevel` is
+/// on, every battery change (`kIOPSNotifyAnyPowerSource`, which fires often).
 @MainActor
 final class MacPower {
     /// Nil on a Mac without a lid.
     private(set) var lidClosed: Bool?
     private(set) var power = PowerInfo(batteryPercent: nil, charging: nil, onAC: true)
+    /// A display other than the built-in one is connected (asleep or not): someone may work at the Mac with the lid
+    /// closed.
+    private(set) var displayInUse = false
     /// The lid or the power source changed (or the battery level, while it's watched).
     var onChange: (() -> Void)?
     /// Battery level changes too: for the stay-awake battery floor, while it can matter.
@@ -39,6 +42,11 @@ final class MacPower {
     func start() {
         lidClosed = Self.readLid()
         power = Self.readPower()
+        displayInUse = Self.readDisplayInUse()
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil,
+                                               queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
         if lidClosed != nil, let root = Self.rootDomain(), let port = IONotificationPortCreate(kIOMainPortDefault) {
             IONotificationPortSetDispatchQueue(port, .main)
             let status = IOServiceAddInterestNotification(port, root, kIOGeneralInterest, lidMessage,
@@ -54,13 +62,15 @@ final class MacPower {
         sourceToken = Self.register(kIOPSNotifyPowerSource) { [weak self] in self?.refresh() }
     }
 
-    /// Reads the lid and the power source again; tells `onChange` when either moved.
+    /// Reads the lid, the power source and the displays again; tells `onChange` when one moved.
     func refresh() {
         let lid = Self.readLid()
         let now = Self.readPower()
-        guard lid != lidClosed || now != power else { return }
+        let display = Self.readDisplayInUse()
+        guard lid != lidClosed || now != power || display != displayInUse else { return }
         lidClosed = lid
         power = now
+        displayInUse = display
         onChange?()
     }
 
@@ -90,6 +100,15 @@ final class MacPower {
     /// IOPM.h: `AppleClamshellState` is true when the lid is closed and absent without a lid.
     static func readLid() -> Bool? {
         rootProperty(kAppleClamshellStateKey) as? Bool
+    }
+
+    /// CGDirectDisplay.h: the online displays (connected, asleep or mirrored too), and whether one isn't built in.
+    static func readDisplayInUse() -> Bool {
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return false }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetOnlineDisplayList(count, &ids, &count) == .success else { return false }
+        return ids.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) == 0 }
     }
 
     /// Whether sleep is switched off now (what `pmset -a disablesleep` sets), as the power manager reports it.

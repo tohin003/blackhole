@@ -112,7 +112,7 @@ enum Spaces {
         for step in 0..<abs(steps) {
             // Between presses only: the caller waits for the Mac to get there (`SpaceSwitcher`).
             if step > 0 { try? await Task.sleep(for: .milliseconds(420)) }
-            InputInjector.press(code, flags: [.maskControl, .maskSecondaryFn, .maskNumericPad])
+            MacInput.mac.post(InputInjector.press(code, flags: .maskControl))
         }
     }
 
@@ -120,7 +120,7 @@ enum Spaces {
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.exposelauncher") {
             NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
         } else {
-            InputInjector.press(160, flags: [])
+            MacInput.mac.post(InputInjector.press(160, flags: []))
         }
     }
 }

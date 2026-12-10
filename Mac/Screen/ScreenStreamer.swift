@@ -17,6 +17,8 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         /// The part of the display it shows, when a zoomed-in phone asked for one (`setRegion`).
         let region: ScreenRegion?
         let bytes: Data
+        /// When the encoder gave it out (`DispatchTime`'s uptime nanoseconds), for `StageTimes`.
+        let encodedAt: UInt64
     }
 
     /// The sizes a region is planned from (`CaptureRegionPlanner`): the frames' and the display's, in pixels.
@@ -57,7 +59,8 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private var displayPoints = CGSize.zero
     private var displayOrigin = CGPoint.zero
     private let queue = DispatchQueue(label: "blackhole.screen", qos: .userInitiated)
-    private let context = CIContext(options: [.useSoftwareRenderer: false])
+    /// For JPEG frames only (on `queue`).
+    private lazy var context = CIContext(options: [.useSoftwareRenderer: false])
     private var quality: Double = 0.6
     private var sequence: UInt32 = 0
     private let lock = NSLock()
@@ -529,6 +532,8 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private func encoded(_ output: VideoEncoder.Output) {
         switch output {
         case .frame(let message):
+            let encodedAt = DispatchTime.now().uptimeNanoseconds
+            StageTimes.shared.record(.encode, ms: (CMClockGetTime(CMClockGetHostTimeClock()).seconds - message.captureTime) * 1000)
             let bytes = message.data.count
             let time = message.captureTime
             queue.async { [weak self] in
@@ -537,7 +542,7 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
                                    frameInterval: frameInterval)
             }
             onVideoFrame?(VideoFrame(flags: message.flags, sequence: message.sequence, ltrToken: message.ltrToken,
-                                     region: message.region, bytes: message.encoded()))
+                                     region: message.region, bytes: message.encoded(), encodedAt: encodedAt))
         case .dropped:
             // A keyframe or refresh asked for may have gone with it: it comes with the next frame, or this one again.
             queue.async { [weak self] in self?.encodeSoonIfStill() }

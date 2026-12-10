@@ -2,6 +2,17 @@ import Foundation
 
 /// The iPhone app's signing state, written by scripts/renew.sh.
 enum RenewalState {
+    /// scripts/renew-check.sh renews once this little of the signing is left (its `hours_left <= 48`).
+    static let renewWithin: TimeInterval = 48 * 3600
+
+    /// When renew-check.sh starts renewing a signing that ends at `expires`.
+    static func renewsFrom(_ expires: Date) -> Date {
+        expires.addingTimeInterval(-renewWithin)
+    }
+
+    /// The latest end date a phone may report: a signing never runs a year, so a later one is a mistake.
+    static let latestExpiry: TimeInterval = 366 * 86_400
+
     static func read(from path: String = HubPaths.renewState) -> RenewalInfo? {
         guard let data = FileManager.default.contents(atPath: path),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -31,9 +42,14 @@ enum RenewalState {
 
     /// The iPhone app said when its signing ends (its `hello`): another Mac may have renewed it since this one did.
     /// Moves state.json's end date forward, never back, keeping every other field; written as renew.sh writes it
-    /// (whole seconds in UTC, a temporary file, then a rename). True when it moved.
+    /// (whole seconds in UTC, a temporary file, then a rename). True when it moved. A date more than `latestExpiry`
+    /// ahead is refused.
     @discardableResult
-    static func recordAppExpiry(_ expires: Date, path: String = HubPaths.renewState) -> Bool {
+    static func recordAppExpiry(_ expires: Date, path: String = HubPaths.renewState, now: Date = .now) -> Bool {
+        guard expires.timeIntervalSince(now) <= latestExpiry else {
+            Log.warn("renew: refused the iPhone app's end date \(Stamp.utc.string(from: expires)): more than 366 days ahead")
+            return false
+        }
         var state: [String: Any] = [:]
         if let data = FileManager.default.contents(atPath: path) {
             // A file it can't read is left to renew.sh.
