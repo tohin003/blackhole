@@ -4,7 +4,8 @@ import Foundation
 nonisolated public enum WireProtocol {
     public static let version = 1
     public static let defaultPort = 7870
-    /// Header the phone sends on the WebSocket upgrade: `Authorization: Bearer <token>`.
+    /// Header older phones send on the WebSocket upgrade: `Authorization: Bearer <token>`. The hub no longer reads
+    /// it: a connection proves itself with `hello` (`HelloParams.token`).
     public static let authorizationHeader = "Authorization"
 }
 
@@ -52,7 +53,8 @@ nonisolated public struct WireError: Codable, Sendable, Error, Hashable, Localiz
     public static func badRequest(_ message: String) -> WireError { WireError(code: "bad_request", message: message) }
     public static func notFound(_ message: String) -> WireError { WireError(code: "not_found", message: message) }
     public static func failed(_ message: String) -> WireError { WireError(code: "failed", message: message) }
-    public static let unauthorized = WireError(code: "unauthorized", message: "The pairing token doesn't match this Mac.")
+    /// `hello` refused: this Mac won't accept the device (no matching token, and not linked by its Tailscale identity).
+    public static let unauthorized = WireError(code: "unauthorized", message: "This Mac doesn't accept this device. Open the pairing link from the Mac's Blackhole menu.")
 }
 
 /// Method names, so both sides spell them the same way.
@@ -79,6 +81,16 @@ nonisolated public enum Method {
     public static let macRenew = "mac.renew"
     public static let macRenewAuto = "mac.renewAuto"
     public static let macPermission = "mac.permission"
+    /// "Stay awake with the lid closed" (`ScreenSharingParams`), answered with `HubInfo`.
+    public static let macStayAwake = "mac.stayAwake"
+    /// `MacPowerParams`, answered with `OKResult`.
+    public static let macPower = "mac.power"
+    /// No parameters, answered with `ClipboardText`.
+    public static let macClipboardGet = "mac.clipboard.get"
+    /// `ClipboardText`, answered with `OKResult`.
+    public static let macClipboardSet = "mac.clipboard.set"
+    /// No parameters, answered with `[TailnetPeer]`: the other Macs on the tailnet signed in as the same person.
+    public static let tailnetPeers = "tailnet.peers"
     public static let ping = "ping"
 }
 

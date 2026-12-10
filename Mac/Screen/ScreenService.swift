@@ -92,6 +92,9 @@ final class ScreenService {
         }
     }
 
+    /// Some phone watches a display.
+    var isWatched: Bool { !watching.isEmpty }
+
     /// Blackhole's own switch for the live screen. Off: nothing is captured and watching is refused.
     var enabled = true {
         didSet { if !enabled { stopAll() } }

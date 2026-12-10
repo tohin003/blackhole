@@ -26,6 +26,8 @@
 	<true/>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.developer-tools</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Blackhole asks loginwindow to restart or shut down this Mac when you choose that on your iPhone.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Your own build of Blackhole.</string>
 	<key>BlackholeRepository</key>

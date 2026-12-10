@@ -5,13 +5,13 @@ import LocalAuthenticationEmbeddedUI
 import OpenDirectory
 import SwiftUI
 
-/// The privacy screen. While you drive the Mac from your phone, it covers every display with a message and hides the
-/// pointer, so people near the Mac can't see what you're doing, and it holds back the Mac's own mouse, trackpad and
-/// keyboard. Your phone still sees and drives everything under it, live: the streams leave the curtain's windows out,
-/// the apps under it keep drawing (macOS doesn't count it as covering them), the display stays awake, and the hub's
-/// clicks and keys pass. At the Mac, any key or click asks for Touch ID (or an Apple Watch) or the account password,
-/// which takes it down; for Touch ID the hub comes to the front meanwhile, then hands the Mac back. It never outlives
-/// the hub: quitting or restarting Blackhole takes it down too.
+/// The privacy screen (the Lock). It covers every display with a message and hides the pointer, so people near the
+/// Mac can't see what's on it, and it holds back the Mac's own mouse, trackpad and keyboard. Your phone still sees and
+/// drives everything under it, live: the streams leave the curtain's windows out, the apps under it keep drawing
+/// (macOS doesn't count it as covering them), the display stays awake while a phone watches (and sleeps as usual
+/// while none does), and the hub's clicks and keys pass. At the Mac, any key or click asks for Touch ID (or an Apple
+/// Watch) or the account password, which takes it down; for Touch ID the hub comes to the front meanwhile, then hands
+/// the Mac back. Quitting the hub takes it down (`Hub` does that); the hub puts it back when it starts again.
 ///
 /// While it's up the displays' output is black as well (`PrivacyShade`), apart from while someone at the Mac unlocks:
 /// macOS doesn't keep even this window over a display while it slides from one Space to another, so each switch
@@ -36,8 +36,14 @@ final class PrivacyCurtain {
     private var authentication: LAContext?
     private var misses = 0
     private var retryAfter = Date.distantPast
-    /// Keeps the display awake while it's up: asleep, it would stop the phone's picture.
+    /// Keeps the display awake while it's up and a phone watches: asleep, it would stop the phone's picture.
     private var awake: IOPMAssertionID = 0
+    /// A phone watches the screen.
+    var watched = false {
+        didSet { updateAwake() }
+    }
+    /// The displays went to sleep or woke.
+    private var displaySleep: [NSObjectProtocol] = []
     /// The pointer is hidden while it's up: macOS draws it above every window, so it would show where the phone clicks.
     private var pointerHidden = false
     /// Brings the hub forward for Touch ID while someone at the Mac unlocks.
@@ -46,11 +52,9 @@ final class PrivacyCurtain {
     private var handBackTo: NSRunningApplication?
     /// The displays' output: black while it's up.
     let shade = PrivacyShade(output: SystemDisplayOutput(), fader: SystemFader(), markerPath: DisplayBlackout.markerPath)
-    /// Twice a second: the displays stay black, and the watchdog hears the main thread is alive.
+    /// Twice a second while the displays are awake: they stay black, and the watchdog hears the main thread is alive.
     private var monitor: Timer?
     private var watchdog: DispatchSourceTimer?
-    /// Gives the displays back if the hub quits or is told to stop while it's up.
-    private var quitWatch: (observer: NSObjectProtocol, sources: [DispatchSourceSignal], signals: [Int32])?
 
     /// The first name on the Mac's account.
     static var name: String {
@@ -75,17 +79,11 @@ final class PrivacyCurtain {
         retryAfter = .distantPast
         model.name = Self.name
         shade.curtainUp(at: .now)
-        if IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
-                                       IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                                       "Blackhole's privacy screen is up: the phone is using this Mac" as CFString,
-                                       &awake) != kIOReturnSuccess {
-            awake = 0
-            Log.warn("privacy screen: couldn't keep the display awake")
-        }
+        updateAwake()
         cover()
         hidePointer()
         startMonitoring()
-        watchForQuit()
+        watchDisplaySleep()
         screens = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                          object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -105,7 +103,8 @@ final class PrivacyCurtain {
         isOn = false
         shade.curtainDown()
         stopMonitoring()
-        stopWatchingForQuit()
+        displaySleep.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        displaySleep = []
         stopUnlocking()
         tap?.stop()
         tap = nil
@@ -114,11 +113,46 @@ final class PrivacyCurtain {
         windows.forEach { $0.orderOut(nil) }
         windows = []
         showPointer()
-        if awake != 0 {
+        updateAwake()
+        Log.info("privacy screen: off")
+    }
+
+    private func updateAwake() {
+        let wanted = isOn && watched
+        if wanted, awake == 0 {
+            if IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+                                           IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                           "Blackhole's lock is on and a phone is watching" as CFString,
+                                           &awake) != kIOReturnSuccess {
+                awake = 0
+                Log.warn("privacy screen: couldn't keep the display awake")
+            }
+        } else if !wanted, awake != 0 {
             IOPMAssertionRelease(awake)
             awake = 0
         }
-        Log.info("privacy screen: off")
+    }
+
+    /// While the displays sleep nothing shows, so nothing wakes the hub: the monitor stops and the tables go back
+    /// (a hub that hangs meanwhile can't leave them black); on waking they go black again at once.
+    private func watchDisplaySleep() {
+        let center = NSWorkspace.shared.notificationCenter
+        displaySleep = [
+            center.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.isOn else { return }
+                    self.stopMonitoring()
+                    self.shade.blackout.restore()
+                }
+            },
+            center.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.isOn else { return }
+                    self.shade.tick(at: .now)
+                    self.startMonitoring()
+                }
+            },
+        ]
     }
 
     /// A window over each display (again whenever displays come and go); the first one holds the unlock panel.
@@ -149,7 +183,8 @@ final class PrivacyCurtain {
 
     // MARK: Unlocking
 
-    private func beginUnlocking() {
+    /// A key or click at the Mac, or Unlock in the menu: Touch ID or the password.
+    func beginUnlocking() {
         guard isOn else { return }
         waitForIdle()
         guard !model.unlocking else { return }
@@ -382,44 +417,6 @@ final class PrivacyCurtain {
         watchdog = nil
     }
 
-    /// Quitting, or being told to stop (launchd's SIGTERM when the hub is restarted), gives the displays back first.
-    /// A crash or a SIGKILL can't: the next hub gives them back when it starts (`DisplayBlackout.recover`).
-    private func watchForQuit() {
-        guard quitWatch == nil else { return }
-        let observer = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
-                                                              queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.hide() }
-        }
-        var sources: [DispatchSourceSignal] = []
-        var signals: [Int32] = []
-        for number in [SIGTERM, SIGINT] {
-            // Only where the signal still does what it does by default (end the hub).
-            let previous = signal(number, SIG_IGN)
-            guard previous == nil else {
-                signal(number, previous)
-                continue
-            }
-            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-            source.setEventHandler { [weak self] in
-                MainActor.assumeIsolated { self?.hide() }
-                // Then as before: the hub ends, and launchd treats it as it did.
-                signal(number, SIG_DFL)
-                raise(number)
-            }
-            source.resume()
-            sources.append(source)
-            signals.append(number)
-        }
-        quitWatch = (observer, sources, signals)
-    }
-
-    private func stopWatchingForQuit() {
-        guard let quitWatch else { return }
-        self.quitWatch = nil
-        NotificationCenter.default.removeObserver(quitWatch.observer)
-        quitWatch.sources.forEach { $0.cancel() }
-        for number in quitWatch.signals { signal(number, SIG_DFL) }
-    }
 }
 
 /// The privacy screen's hold on the Mac's own mouse, trackpad and keyboard: an event tap on a thread of its own, so
@@ -591,7 +588,7 @@ private struct CurtainView: View {
         ZStack {
             Color.black
             VStack(spacing: 30) {
-                Image(nsImage: MenuBarIcon.image)
+                Image(nsImage: NSApp.applicationIconImage)
                     .resizable()
                     .frame(width: 168, height: 168)
                 VStack(spacing: 12) {

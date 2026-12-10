@@ -10,7 +10,7 @@ struct BlackholeMacApp: App {
         MenuBarExtra {
             MenuPanel(hub: appDelegate.hub)
         } label: {
-            Image(nsImage: MenuBarIcon.image)
+            Image(appDelegate.hub.config.locked ? .menuBarIconLocked : .menuBarIcon)
             // The iPhone app's days left, only when it needs you (a day or less, expired, renewing, or a failed try).
             if let badge = RenewalWords.badge(appDelegate.hub.renewal) {
                 Text(badge)

@@ -3,13 +3,19 @@ import AppKit
 /// Answers the phone's requests.
 extension Hub {
     func handle(_ frame: ClientFrame, from client: ClientConnection) async {
+        // Until its hello succeeds, a connection gets one hello and nothing else; one that doesn't get in is closed.
+        if client.channel == .unknown, frame.method != Method.hello || !client.beginHello() {
+            client.refuse(frame.id, .unauthorized)
+            return
+        }
         do {
-            if client.channel == .unknown, frame.method != Method.hello {
-                throw WireError.badRequest("Say hello first.")
-            }
             try await route(frame, client: client)
         } catch {
-            client.fail(frame.id, error)
+            if client.channel == .unknown {
+                client.refuse(frame.id, (error as? WireError) ?? .unauthorized)
+            } else {
+                client.fail(frame.id, error)
+            }
         }
     }
 
@@ -30,6 +36,7 @@ extension Hub {
             guard hello.protocolVersion == WireProtocol.version else {
                 throw WireError(code: "version", message: "Update Blackhole on the iPhone or the Mac: they speak different versions.")
             }
+            try await admit(hello, from: client)
             let channel: ClientConnection.Channel = switch hello.channel {
             case "screen": .screen
             case "audio": .audio
@@ -38,6 +45,10 @@ extension Hub {
             client.identify(channel: channel, device: hello.device)
             updateDevices()
             Log.info("hub: \(hello.device) connected (\(hello.channel)) from \(client.remote)")
+            // Another Mac may have renewed the iPhone app: its own date wins when it's later.
+            if channel == .control, let expires = hello.appExpires, RenewalState.recordAppExpiry(expires) {
+                refreshRenewal()
+            }
             client.respond(id, HelloResult(hub: hubInfo))
 
         case Method.ping:
@@ -63,6 +74,8 @@ extension Hub {
         case Method.screenInput:
             let input = try params(frame, ScreenInputParams.self)
             switch input.action {
+            case .keyDown, .keyUp, .systemKey:
+                throw WireError.badRequest("This Mac's Blackhole doesn't handle \(input.action.rawValue) yet: update it on the Mac.")
             case .dragStart, .dragMove, .dragEnd:
                 guard InputInjector.trusted else {
                     throw WireError(code: "accessibility", message: "Allow Blackhole in System Settings › Privacy & Security › Accessibility to control the Mac.")
@@ -123,11 +136,15 @@ extension Hub {
 
         case Method.screenStart:
             let start = try params(frame, ScreenStartParams.self)
+            // A display asleep gives no picture: it wakes for the phone.
+            if screen.enabled { MacPower.wakeDisplay() }
             try await screen.watch(client: client, params: start)
+            curtain.watched = screen.isWatched
             client.respond(id, OKResult())
 
         case Method.screenStop:
             screen.stopWatching(client: client)
+            curtain.watched = screen.isWatched
             client.respond(id, OKResult())
 
         case Method.screenFeedback:
@@ -164,7 +181,9 @@ extension Hub {
             client.respond(id, hubInfo)
 
         case Method.macLevels:
-            let change = try params(frame, MacLevelsParams.self)
+            // No parameters, or nothing to set: the levels as they are.
+            let change = frame.params == nil ? MacLevelsParams(displayId: nil) : try params(frame, MacLevelsParams.self)
+            if change.muted != nil { muteSetByPhone() }
             client.respond(id, try MacLevelsControl.apply(change))
 
         case Method.macRenew:
@@ -174,8 +193,46 @@ extension Hub {
         case Method.macRenewAuto:
             let change = try params(frame, ScreenSharingParams.self)
             RenewalState.setAutomatic(change.enabled)
-            broadcast(Event.hub, hubInfo)
+            broadcastHub()
             client.respond(id, hubInfo)
+
+        case Method.macStayAwake:
+            let change = try params(frame, ScreenSharingParams.self)
+            setStayAwake(change.enabled)
+            client.respond(id, hubInfo)
+
+        case Method.macPower:
+            let ask = try params(frame, MacPowerParams.self)
+            Log.info("mac: \(client.device) asks for \(ask.action.rawValue)")
+            switch ask.action {
+            case .displayWake:
+                MacPower.wakeDisplay()
+            case .displaySleep:
+                try await MacPower.sleepDisplay()
+            case .sleep:
+                // The answer goes first: the Mac may be asleep before pmset returns.
+                client.respond(id, OKResult())
+                await sleepNow()
+                return
+            case .restart:
+                try await MacPower.askLoginWindow(AEEventID(kAERestart))
+            case .shutDown:
+                try await MacPower.askLoginWindow(AEEventID(kAEShutDown))
+            }
+            client.respond(id, OKResult())
+
+        case Method.macClipboardGet:
+            client.respond(id, ClipboardText(text: try await MacClipboard.read()))
+
+        case Method.macClipboardSet:
+            guard let text = try params(frame, ClipboardText.self).text else {
+                throw WireError.badRequest("mac.clipboard.set needs text.")
+            }
+            MacClipboard.write(text)
+            client.respond(id, OKResult())
+
+        case Method.tailnetPeers:
+            client.respond(id, await tailnet.macPeers())
 
         case Method.macPermission:
             let permission = try params(frame, PermissionParams.self)

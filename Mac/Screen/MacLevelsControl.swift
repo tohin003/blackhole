@@ -21,7 +21,8 @@ enum MacLevelsControl {
     }
 }
 
-private enum OutputVolume {
+/// The default output device's volume and mute (also muted by the hub while the lid is closed and the Mac stays awake).
+enum OutputVolume {
     static var device: AudioObjectID? {
         var device = AudioObjectID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
@@ -49,7 +50,7 @@ private enum OutputVolume {
         try write(kAudioDevicePropertyMute, UInt32(muted ? 1 : 0), missing: "This sound output can't be muted.")
     }
 
-    private static func property(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+    static func property(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioDevicePropertyScopeOutput,
                                    mElement: kAudioObjectPropertyElementMain)
     }
@@ -74,6 +75,47 @@ private enum OutputVolume {
         var value = value
         let status = AudioObjectSetPropertyData(device, &address, 0, nil, UInt32(MemoryLayout<T>.size), &value)
         guard status == noErr else { throw WireError.failed("macOS didn't change the sound output (\(status)).") }
+    }
+}
+
+/// Calls `onChange` on the main queue when the default output's mute or volume changes (a key at the Mac, the lid,
+/// a phone), or another output becomes the default. CoreAudio calls back; nothing polls.
+@MainActor
+final class OutputWatch {
+    var onChange: (() -> Void)?
+    private var device: AudioObjectID?
+    /// One block, so it can be taken off the device it was put on.
+    private lazy var listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+        MainActor.assumeIsolated { self?.changed() }
+    }
+    private static let selectors = [kAudioDevicePropertyMute, kAudioHardwareServiceDeviceProperty_VirtualMainVolume]
+
+    func start() {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener)
+        follow(OutputVolume.device)
+    }
+
+    private func changed() {
+        let current = OutputVolume.device
+        if current != device { follow(current) }
+        onChange?()
+    }
+
+    private func follow(_ next: AudioObjectID?) {
+        for selector in Self.selectors {
+            if let device {
+                var address = OutputVolume.property(selector)
+                AudioObjectRemovePropertyListenerBlock(device, &address, .main, listener)
+            }
+            if let next {
+                var address = OutputVolume.property(selector)
+                AudioObjectAddPropertyListenerBlock(next, &address, .main, listener)
+            }
+        }
+        device = next
     }
 }
 

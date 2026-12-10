@@ -20,6 +20,10 @@ final class ClientConnection {
     private var closed = false
     var isClosed: Bool { closed }
     private var helloTimer: Task<Void, Never>?
+    /// Its one `hello` arrived; until it succeeds, nothing else is served.
+    private(set) var helloStarted = false
+    /// The most a connection may send before its hello succeeds.
+    static let helloLimit = 16 * 1024
 
     // Screen frames: one in flight, the newest waiting; older ones are dropped on a slow link.
     private var frameInFlight = false
@@ -114,12 +118,39 @@ final class ClientConnection {
     }
 
     private func handle(_ data: Data) {
+        if channel == .unknown, data.count > Self.helloLimit {
+            Log.warn("client \(remote): \(data.count) bytes before saying hello")
+            close()
+            return
+        }
         do {
             let frame = try WireCoding.decoder.decode(ClientFrame.self, from: data)
             onFrame?(self, frame)
         } catch {
             Log.warn("client \(remote): unreadable frame: \(error)")
+            if channel == .unknown { close() }
         }
+    }
+
+    /// Marks the connection's hello as under way; false if it already said one.
+    func beginHello() -> Bool {
+        guard !helloStarted else { return false }
+        helloStarted = true
+        return true
+    }
+
+    /// Answers with the error, then closes once it has gone out.
+    func refuse(_ id: Int?, _ error: WireError) {
+        guard !closed else { return }
+        guard let id, let data = try? WireCoding.encoder.encode(ServerFrame(id: id, error: error)) else {
+            close()
+            return
+        }
+        let metadata = NWProtocolWebSocket.Metadata(opcode: .text)
+        let context = NWConnection.ContentContext(identifier: "text", metadata: [metadata])
+        connection.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { [weak self] _ in
+            MainActor.assumeIsolated { self?.close() }
+        })
     }
 
     // MARK: Sending

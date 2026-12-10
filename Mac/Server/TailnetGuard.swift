@@ -1,15 +1,16 @@
 import Foundation
 
-/// Knows this Mac's tailnet address and name, and decides which devices may connect: loopback, and tailnet devices
-/// signed in as the same person as this Mac (checked with `tailscale whois`).
+/// Knows this Mac's tailnet address, name and owner, and asks Tailscale who a tailnet device is (`tailscale whois`),
+/// for `ConnectPolicy`.
 @MainActor
 final class TailnetGuard {
     private(set) var ipv4: String?
     private(set) var ipv6: String?
     private(set) var dnsName: String?
-    private var ownerLogin: String?
-    private var peerCache: [String: (allowed: Bool, checked: Date)] = [:]
-    var requireSameUser = true
+    /// The Tailscale user this Mac is signed in as.
+    private(set) var ownerID: Int64?
+    private var identities: [String: (identity: TailnetIdentity?, checked: Date)] = [:]
+    private var lookups: [String: Task<TailnetIdentity?, Never>] = [:]
     var allowLAN = false
 
     private var cli: String? {
@@ -37,11 +38,7 @@ final class TailnetGuard {
         var name = me["DNSName"] as? String
         if name?.hasSuffix(".") == true { name?.removeLast() }
         dnsName = name
-        if let userID = me["UserID"] as? Int,
-           let users = object["User"] as? [String: Any],
-           let user = users["\(userID)"] as? [String: Any] {
-            ownerLogin = user["LoginName"] as? String
-        }
+        ownerID = (me["UserID"] as? NSNumber)?.int64Value
         let changed = newV4 != ipv4 || newV6 != ipv6
         ipv4 = newV4
         ipv6 = newV6
@@ -56,33 +53,156 @@ final class TailnetGuard {
         return hosts
     }
 
-    func isAllowedAddress(_ address: String, listenerHost: String) -> Bool {
-        if address == "127.0.0.1" || address == "::1" { return true }
-        if Self.isTailnet(address) { return true }
-        if allowLAN, LANAddresses.isPrivate(address) { return true }
-        return false
+    func isAllowedAddress(_ address: String) -> Bool {
+        ConnectPolicy.origin(of: address, allowLAN: allowLAN) != .elsewhere
     }
 
-    func isAllowedPeer(_ address: String) async -> Bool {
-        guard requireSameUser, Self.isTailnet(address) else { return true }
-        if let cached = peerCache[address], Date.now.timeIntervalSince(cached.checked) < 600 { return cached.allowed }
-        guard let cli else { return true }
-        if ownerLogin == nil { await refresh() }
-        let result = await Shell.run(cli, ["whois", "--json", address], timeout: 8)
-        var allowed = false
-        if result.ok, let object = try? JSONSerialization.jsonObject(with: result.stdout) as? [String: Any],
-           let profile = object["UserProfile"] as? [String: Any], let login = profile["LoginName"] as? String {
-            allowed = ownerLogin == nil || login == ownerLogin
-        } else {
-            // Without an answer from Tailscale the tailnet itself is the boundary; the token is still required.
-            allowed = true
+    /// Who Tailscale says the device at a tailnet address is; nil when it can't say. One lookup at a time per address,
+    /// and its answer is kept a while, so a device that keeps knocking costs one `tailscale whois` now and then.
+    func identity(of address: String) async -> TailnetIdentity? {
+        if let known = identities[address],
+           Date.now.timeIntervalSince(known.checked) < (known.identity == nil ? 30 : 300) {
+            return known.identity
         }
-        peerCache[address] = (allowed, .now)
-        return allowed
+        if let running = lookups[address] { return await running.value }
+        let cli = cli
+        let lookup = Task<TailnetIdentity?, Never> {
+            guard let cli else { return nil }
+            let result = await Shell.run(cli, ["whois", "--json", address], timeout: 3)
+            return result.ok ? TailnetIdentity.parse(whois: result.stdout) : nil
+        }
+        lookups[address] = lookup
+        let identity = await lookup.value
+        lookups[address] = nil
+        identities[address] = (identity, .now)
+        return identity
+    }
+
+    /// The other Macs on the tailnet signed in as the same person.
+    func macPeers() async -> [TailnetPeer] {
+        guard let cli else { return [] }
+        let result = await Shell.run(cli, ["status", "--json"], timeout: 8)
+        return result.ok ? Self.macPeers(status: result.stdout) : []
+    }
+
+    /// From `tailscale status --json`: the peers that run macOS, belong to this Mac's user and carry no tags.
+    nonisolated static func macPeers(status: Data) -> [TailnetPeer] {
+        guard let object = try? JSONSerialization.jsonObject(with: status) as? [String: Any],
+              let owner = ((object["Self"] as? [String: Any])?["UserID"] as? NSNumber)?.int64Value,
+              let peers = object["Peer"] as? [String: [String: Any]] else { return [] }
+        return peers.values.compactMap { peer -> TailnetPeer? in
+            guard (peer["OS"] as? String) == "macOS", (peer["UserID"] as? NSNumber)?.int64Value == owner,
+                  (peer["Tags"] as? [String] ?? []).isEmpty,
+                  let ip = (peer["TailscaleIPs"] as? [String])?.first(where: { $0.contains(".") }) else { return nil }
+            var dns = peer["DNSName"] as? String
+            if dns?.hasSuffix(".") == true { dns?.removeLast() }
+            if dns?.isEmpty == true { dns = nil }
+            let name = dns.flatMap { $0.split(separator: ".").first.map(String.init) } ?? (peer["HostName"] as? String) ?? ip
+            return TailnetPeer(name: name, dnsName: dns, ip: ip, online: peer["Online"] as? Bool ?? false)
+        }
+        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+}
+
+/// What Tailscale says about the device at a tailnet address (`tailscale whois --json`).
+struct TailnetIdentity: Equatable {
+    /// Tailscale's stable node id.
+    var stableID: String
+    /// The device's name as Tailscale shows it.
+    var name: String
+    var userID: Int64
+    /// Tailscale's name for its system: "iOS" on an iPhone or iPad, "macOS", "android", …
+    var os: String
+    /// Tagged devices belong to the tailnet, not to a person.
+    var tagged: Bool
+
+    private struct Whois: Decodable {
+        struct Node: Decodable {
+            struct System: Decodable {
+                var os: String?
+                enum CodingKeys: String, CodingKey { case os = "OS" }
+            }
+
+            var stableID: String
+            var name: String?
+            var computedName: String?
+            var user: Int64
+            var hostinfo: System?
+            var tags: [String]?
+
+            enum CodingKeys: String, CodingKey {
+                case stableID = "StableID", name = "Name", computedName = "ComputedName", user = "User",
+                     hostinfo = "Hostinfo", tags = "Tags"
+            }
+        }
+
+        var node: Node
+        enum CodingKeys: String, CodingKey { case node = "Node" }
+    }
+
+    /// Nil unless the answer names the node, its user and its system.
+    static func parse(whois: Data) -> TailnetIdentity? {
+        guard let node = (try? JSONDecoder().decode(Whois.self, from: whois))?.node, !node.stableID.isEmpty,
+              let os = node.hostinfo?.os, !os.isEmpty else { return nil }
+        let fullName = node.name.map { $0.hasSuffix(".") ? String($0.dropLast()) : $0 }
+        let name = [node.computedName, fullName?.split(separator: ".").first.map(String.init)]
+            .compactMap { $0 }.first { !$0.isEmpty } ?? node.stableID
+        return TailnetIdentity(stableID: node.stableID, name: name, userID: node.user, os: os,
+                               tagged: !(node.tags ?? []).isEmpty)
+    }
+}
+
+/// Who may connect, decided at `hello` for every channel. A connection from loopback, the tailnet (or the LAN, when
+/// the config opens it) gets in with this Mac's pairing token. Without the token, only a tailnet device gets in, and
+/// only when Tailscale itself answers that it is an iPhone or iPad signed in as the same person as this Mac, and this
+/// Mac links such devices by itself (or has linked this one before). When Tailscale can't answer, it stays out.
+enum ConnectPolicy {
+    enum Origin: Equatable {
+        case loopback, tailnet, lan, elsewhere
+    }
+
+    enum Decision: Equatable {
+        /// The pairing token matched.
+        case token
+        /// Linked by its Tailscale identity.
+        case linked
+        /// Why, for the log.
+        case refused(String)
+
+        var accepted: Bool {
+            if case .refused = self { return false }
+            return true
+        }
+    }
+
+    static func origin(of address: String, allowLAN: Bool) -> Origin {
+        if address == "127.0.0.1" || address == "::1" { return .loopback }
+        if isTailnet(address) { return .tailnet }
+        if allowLAN, LANAddresses.isPrivate(address) { return .lan }
+        return .elsewhere
+    }
+
+    /// `owner`: the Tailscale user this Mac is signed in as; `peer`: Tailscale's answer about the device (nil: none);
+    /// `linked`: the stable ids of the devices this Mac has linked before.
+    static func decide(origin: Origin, tokenMatches: Bool, autoLink: Bool, owner: Int64?,
+                       peer: TailnetIdentity?, linked: Set<String>) -> Decision {
+        guard origin != .elsewhere else { return .refused("not from this Mac or its tailnet") }
+        if tokenMatches { return .token }
+        guard origin == .tailnet else { return .refused("no pairing token") }
+        guard let peer, let owner else { return .refused("no pairing token, and Tailscale didn't say who it is") }
+        guard !peer.tagged else { return .refused("no pairing token, and it is a tagged device") }
+        guard peer.userID == owner else { return .refused("no pairing token, and it is signed in as someone else") }
+        guard peer.os.caseInsensitiveCompare("iOS") == .orderedSame else {
+            return .refused("no pairing token, and it isn't an iPhone or iPad (\(peer.os))")
+        }
+        guard autoLink || linked.contains(peer.stableID) else {
+            return .refused("no pairing token, and linking new devices automatically is off")
+        }
+        return .linked
     }
 
     /// 100.64.0.0/10 and Tailscale's IPv6 range fd7a:115c:a1e0::/48.
-    nonisolated static func isTailnet(_ address: String) -> Bool {
+    static func isTailnet(_ address: String) -> Bool {
         if address.lowercased().hasPrefix("fd7a:115c:a1e0:") { return true }
         let parts = address.split(separator: ".").compactMap { Int($0) }
         guard parts.count == 4 else { return false }

@@ -2,8 +2,8 @@ import Foundation
 
 /// The iPhone app's signing state, written by scripts/renew.sh.
 enum RenewalState {
-    static func read() -> RenewalInfo? {
-        guard let data = FileManager.default.contents(atPath: HubPaths.renewState),
+    static func read(from path: String = HubPaths.renewState) -> RenewalInfo? {
+        guard let data = FileManager.default.contents(atPath: path),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return RenewalInfo(installedAt: nil, expiresAt: nil, lastAttempt: nil, lastResult: nil, lastSucceeded: nil,
                                running: isRunning, autoRenew: automatic)
@@ -27,6 +27,37 @@ enum RenewalState {
                                            contents: Data("Automatic renewal switched off in Blackhole.\n".utf8))
         }
         Log.info("renew: automatic renewal \(on ? "on" : "off")")
+    }
+
+    /// The iPhone app said when its signing ends (its `hello`): another Mac may have renewed it since this one did.
+    /// Moves state.json's end date forward, never back, keeping every other field; written as renew.sh writes it
+    /// (whole seconds in UTC, a temporary file, then a rename). True when it moved.
+    @discardableResult
+    static func recordAppExpiry(_ expires: Date, path: String = HubPaths.renewState) -> Bool {
+        var state: [String: Any] = [:]
+        if let data = FileManager.default.contents(atPath: path) {
+            // A file it can't read is left to renew.sh.
+            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+            state = object
+        }
+        let whole = Date(timeIntervalSince1970: expires.timeIntervalSince1970.rounded(.down))
+        if let recorded = Stamp.parse(state["profileExpires"]), recorded >= whole { return false }
+        state["profileExpires"] = Stamp.utc.string(from: whole)
+        guard var data = try? JSONSerialization.data(withJSONObject: state,
+                                                     options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        else { return false }
+        data.append(0x0A)
+        let url = URL(fileURLWithPath: path)
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        } catch {
+            Log.warn("renew: couldn't record the iPhone app's end date: \(error.localizedDescription)")
+            return false
+        }
+        Log.info("renew: the iPhone app says it's signed until \(Stamp.utc.string(from: whole)) (renewed elsewhere)")
+        return true
     }
 
     static var isRunning: Bool {
@@ -61,6 +92,15 @@ enum Stamp {
     private static let plain: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+
+    /// How renew.sh writes them (renew-check.sh reads exactly this).
+    static let utc: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
         return formatter
     }()
 

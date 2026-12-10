@@ -7,11 +7,22 @@ nonisolated public struct HelloParams: Codable, Sendable {
     /// "control" for the main connection, "screen" for the screen stream, "audio" for the Mac's sound.
     public var channel: String
     public var device: String
+    /// The pairing token, when the phone holds one for this Mac. Without one, the Mac may still accept the device
+    /// by its Tailscale identity; otherwise `hello` fails with `unauthorized`.
+    public var token: String?
+    /// When the iPhone app's signing ends (control channel only).
+    public var appExpires: Date?
+    /// "iOS".
+    public var platform: String?
 
-    public init(protocolVersion: Int = WireProtocol.version, channel: String, device: String) {
+    public init(protocolVersion: Int = WireProtocol.version, channel: String, device: String, token: String? = nil,
+                appExpires: Date? = nil, platform: String? = nil) {
         self.protocolVersion = protocolVersion
         self.channel = channel
         self.device = device
+        self.token = token
+        self.appExpires = appExpires
+        self.platform = platform
     }
 }
 
@@ -29,6 +40,11 @@ nonisolated public struct ScreenInputParams: Codable, Sendable {
         /// A live drag (double-tap and drag on the phone): the button down at `x`, `y`; the pointer to each move's;
         /// the button up at the end's. An older hub rejects them, and the phone then sends one `drag` at the end.
         case dragStart, dragMove, dragEnd
+        /// One key (`keyCode`) going down or coming up. Modifier keys are keys too: a phone's held modifiers apply to
+        /// everything it sends until they come up, and the Mac lets go of every key a phone holds when it leaves.
+        case keyDown, keyUp
+        /// One press and release of a media or system key (`systemKey`).
+        case systemKey
     }
 
     public var displayId: UInt32
@@ -45,19 +61,31 @@ nonisolated public struct ScreenInputParams: Codable, Sendable {
     public var text: String?
     /// A key name: "return", "escape", "tab", "delete", "space", "up", "down", "left", "right", letters and digits.
     public var key: String?
-    /// "cmd", "shift", "option", "control".
+    /// "cmd", "shift", "option", "control" (and, from the keyboard slice on, "fn" and "capslock").
     public var modifiers: [String]?
     /// For a click: which click of a run this is. 2 is the second click of a double click, sent as a mouse sends it.
     public var clickCount: Int?
     /// A live drag's start: whether a still hold picked it up (false: the finger moved first). Only for the hub's log;
     /// nil from an older phone.
     public var pickedUp: Bool?
+    /// For `keyDown` and `keyUp`: the macOS virtual key code (`kVK_*`, a position on an ANSI keyboard whatever the
+    /// Mac's layout). Command 55 and 54, shift 56 and 60, option 58 and 61, control 59 and 62, fn 63, caps lock 57.
+    public var keyCode: UInt16?
+    /// A `keyDown` sent again while the key is still held.
+    public var isRepeat: Bool?
+    /// For `systemKey`: "brightnessUp", "brightnessDown", "keyboardBrightnessUp", "keyboardBrightnessDown",
+    /// "missionControl", "launchpad", "playPause", "next", "previous", "mute", "volumeUp", "volumeDown", "eject".
+    public var systemKey: String?
 
     public init(displayId: UInt32, action: Action, x: Double? = nil, y: Double? = nil, toX: Double? = nil,
                 toY: Double? = nil, dx: Double? = nil, dy: Double? = nil, text: String? = nil, key: String? = nil,
-                modifiers: [String]? = nil, clickCount: Int? = nil, pickedUp: Bool? = nil) {
+                modifiers: [String]? = nil, clickCount: Int? = nil, pickedUp: Bool? = nil, keyCode: UInt16? = nil,
+                isRepeat: Bool? = nil, systemKey: String? = nil) {
         self.clickCount = clickCount
         self.pickedUp = pickedUp
+        self.keyCode = keyCode
+        self.isRepeat = isRepeat
+        self.systemKey = systemKey
         self.displayId = displayId
         self.action = action
         self.x = x
@@ -201,12 +229,36 @@ nonisolated public struct MacLevelsParams: Codable, Sendable {
     }
 }
 
-/// Turns the Mac's screen sharing (the live feed) on or off.
+/// `{enabled}`: turns the Mac's screen sharing (the live feed), the lock (`screen.privacy`), automatic renewal
+/// (`mac.renewAuto`) or staying awake with the lid closed (`mac.stayAwake`) on or off.
 nonisolated public struct ScreenSharingParams: Codable, Sendable {
     public var enabled: Bool
 
     public init(enabled: Bool) {
         self.enabled = enabled
+    }
+}
+
+/// `mac.power`.
+nonisolated public struct MacPowerParams: Codable, Sendable {
+    public enum Action: String, Codable, Sendable {
+        /// `displayWake` also gives a watching phone a picture again.
+        case displaySleep, displayWake, sleep, restart, shutDown
+    }
+
+    public var action: Action
+
+    public init(action: Action) {
+        self.action = action
+    }
+}
+
+/// `mac.clipboard.get`'s answer (nil: the clipboard holds no text) and `mac.clipboard.set`'s parameters.
+nonisolated public struct ClipboardText: Codable, Sendable, Equatable {
+    public var text: String?
+
+    public init(text: String?) {
+        self.text = text
     }
 }
 

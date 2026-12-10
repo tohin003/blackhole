@@ -2,20 +2,18 @@ import Foundation
 import Network
 
 /// The WebSocket server the iPhone connects to. It listens only on the Mac's tailnet address and on localhost
-/// (plus the LAN when the config asks), checks the pairing token in the upgrade request, and hands each connection
-/// to a `ClientConnection`.
+/// (plus the LAN when the config asks) and hands each connection to a `ClientConnection`; who may connect is decided
+/// at its `hello` (`ConnectPolicy`).
 @MainActor
 final class HubServer {
     private var listeners: [String: NWListener] = [:]
     private let port: NWEndpoint.Port
-    private let token: String
     private let tailnet: TailnetGuard
     var onConnection: ((ClientConnection) -> Void)?
     private(set) var boundHosts: [String] = []
 
-    init(port: Int, token: String, tailnet: TailnetGuard) {
+    init(port: Int, tailnet: TailnetGuard) {
         self.port = NWEndpoint.Port(rawValue: UInt16(port)) ?? 7870
-        self.token = token
         self.tailnet = tailnet
     }
 
@@ -52,14 +50,9 @@ final class HubServer {
         }
         let websocket = NWProtocolWebSocket.Options()
         websocket.autoReplyPing = true
-        websocket.maximumMessageSize = 32 * 1024 * 1024
-        let expected = "Bearer \(token)"
-        websocket.setClientRequestHandler(.main) { _, headers in
-            let value = headers.first { $0.name.caseInsensitiveCompare("Authorization") == .orderedSame }?.value
-            let accepted = value.map { Self.constantTimeEquals($0, expected) } ?? false
-            if !accepted { Log.warn("server: refused a connection with a wrong or missing token") }
-            return NWProtocolWebSocket.Response(status: accepted ? .accept : .reject, subprotocol: nil)
-        }
+        // What the phone sends is small (taps, keys, clipboard text); a connection that hasn't said hello may send
+        // far less (`ClientConnection.helloLimit`).
+        websocket.maximumMessageSize = Self.maximumMessageSize
         parameters.defaultProtocolStack.applicationProtocols.insert(websocket, at: 0)
 
         let listener = try NWListener(using: parameters)
@@ -81,23 +74,18 @@ final class HubServer {
 
     private func accept(_ connection: NWConnection, via host: String) {
         let remote = Self.remoteAddress(connection.endpoint)
-        guard let remote, tailnet.isAllowedAddress(remote, listenerHost: host) else {
+        guard let remote, tailnet.isAllowedAddress(remote) else {
             Log.warn("server: refused \(remote ?? "an unknown address"): not on this Mac's tailnet")
             connection.cancel()
             return
         }
         let client = ClientConnection(connection: connection, remote: remote)
-        Task { @MainActor in
-            // Checks that the tailnet device belongs to the same person as this Mac (tailscale whois).
-            guard await tailnet.isAllowedPeer(remote) else {
-                Log.warn("server: refused \(remote): a tailnet device signed in as someone else")
-                connection.cancel()
-                return
-            }
-            onConnection?(client)
-            client.start()
-        }
+        onConnection?(client)
+        if !client.isClosed { client.start() }
     }
+
+    /// The largest message the phone may send, in bytes.
+    static let maximumMessageSize = 1024 * 1024
 
     nonisolated static func remoteAddress(_ endpoint: NWEndpoint) -> String? {
         guard case .hostPort(let host, _) = endpoint else { return nil }

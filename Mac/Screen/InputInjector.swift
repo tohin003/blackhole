@@ -82,6 +82,8 @@ enum InputInjector {
         case .dragStart, .dragMove, .dragEnd:
             // A live drag goes through the hub's `MouseDragSession`, which never leaves the button down.
             throw WireError.badRequest("A live drag needs the drag session.")
+        case .keyDown, .keyUp, .systemKey:
+            throw WireError.badRequest("This Mac's Blackhole doesn't handle \(input.action.rawValue) yet: update it on the Mac.")
         }
     }
 

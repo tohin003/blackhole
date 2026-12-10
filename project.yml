@@ -130,6 +130,10 @@ targets:
       - path: Mac/Screen/MouseDrag.swift
       - path: Mac/Support/HubConfig.swift
       - path: Mac/Support/Log.swift
+      - path: Mac/Support/RenewalState.swift
+      - path: Mac/Support/Shell.swift
+      - path: Mac/Support/StayAwakePolicy.swift
+      - path: Mac/Server/TailnetGuard.swift
     dependencies:
       - framework: Vendor/Opus/Opus.xcframework
         embed: false
