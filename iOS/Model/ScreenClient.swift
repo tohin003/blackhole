@@ -140,7 +140,8 @@ final class ScreenClient {
         Task { await ScreenReceiver.read(task, into: inputs) }
         Task { await ScreenReceiver.run(stream, inbox: inbox, feedback: feedback, meter: meter, wake: wake) }
         do {
-            try await call(Method.hello, HelloParams(channel: "screen", device: UIDevice.current.name))
+            try await call(Method.hello, HelloParams(channel: "screen", device: UIDevice.current.name,
+                                                     token: settings.token.isEmpty ? nil : settings.token, platform: "iOS"))
             try await switchDisplay(display)
             guard attempt == generation else { return }
             streaming = true

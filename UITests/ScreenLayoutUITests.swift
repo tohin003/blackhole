@@ -1,7 +1,7 @@
 import XCTest
 
-/// The Screen tab laid on its side, on the debug-only layout harness (`-screenLayoutTest YES`): the Screen tab's own
-/// stage, controls, readout and Spaces bar around a made-up Mac screen. Every control stays within reach beside the
+/// A Mac's screen laid on its side, on the debug-only layout harness (`-screenLayoutTest YES`): the screen's own
+/// stage, controls, readout and Spaces around a made-up Mac screen. Every control stays within reach beside the
 /// picture and never over it, taps land where they should, a turn keeps the Space and starts the zoom over, sheets and
 /// alerts work on its side, and the app stands upright again on the way out.
 @MainActor
@@ -20,8 +20,7 @@ final class ScreenLayoutUITests: XCTestCase {
     private var window: XCUIElement { app.windows.firstMatch }
 
     /// The controls the landscape column holds, by their names.
-    private let columnControls = ["Portrait", "Turn Off Live Screen", "Privacy Screen", "Keyboard", "Sound and Brightness",
-                                  "Drag to Scroll", "Screen Options"]
+    private let columnControls = ["Portrait", "Keys", "Lock", "Sound", "More"]
 
     /// `frameLimit`: the readout as when the hub holds the frame rate down ("12/30 fps"), its widest. `video`: the
     /// picture through the video path the live screen uses.
@@ -149,22 +148,25 @@ final class ScreenLayoutUITests: XCTestCase {
             }
         }
 
-        // Changes made on its side show in the navigation bar once upright.
-        control("Privacy Screen").tap()
-        control("Turn Off Live Screen").tap()
-        control("Turn On Live Screen").tap()
+        // Changes made on its side show in the bars once upright.
+        control("Lock").tap()
+        fromMore("Turn Off Live Screen")
+        XCTAssertTrue(waitFor("sharing", "sharing off"), "the live screen turns off from More on its side")
+        fromMore("Turn On Live Screen")
+        XCTAssertTrue(waitFor("sharing", "sharing on"), "and on again")
         turnUpright()
-        for name in ["Sound and Brightness", "Landscape", "Turn Off Live Screen", "Privacy Screen", "Keyboard",
-                     "Screen Options"] {
-            XCTAssertTrue(visible(control(name)), "\(name) is back in the navigation bar upright")
+        for name in ["Landscape", "Keys", "Lock", "Previous Space", "Next Space", "Sound", "More"] {
+            XCTAssertTrue(visible(control(name)), "\(name) is back in the bars upright")
         }
-        XCTAssertTrue(visible(app.tabBars.firstMatch), "the tab bar is back upright")
+        // Upright the bar shows the lock as a selected button; in the column it's a switch.
+        let lock = control("Lock")
+        XCTAssertTrue(lock.isSelected || lock.value as? String == "1", "the lock set on its side shows on upright")
     }
 
     func testTapsLandWhereTheyShouldInLandscape() {
         launch()
         turnLandscape()
-        // Where the scroll bar was is picture now: a tap there clicks there too.
+        // The right edge is picture like the rest: a tap there clicks there too.
         for (x, y) in [(0.25, 0.75), (0.8, 0.2), (0.97, 0.5), (0.5, 0.5)] {
             let before = count
             point(x, y).tap()
@@ -203,44 +205,45 @@ final class ScreenLayoutUITests: XCTestCase {
         launch()
         turnLandscape()
 
-        control("Keyboard").tap()
-        XCTAssertTrue(app.navigationBars["Mac Keyboard"].waitForExistence(timeout: 10), "the keyboard opens on its side")
-        XCTAssertTrue(isLandscape, "the keyboard sheet keeps the app on its side")
-        control("Done").tap()
-        XCTAssertTrue(app.navigationBars["Mac Keyboard"].waitForNonExistence(timeout: 10))
-        XCTAssertTrue(waitForLayout(landscape: true), "still on its side after the keyboard")
+        control("Keys").tap()
+        XCTAssertTrue(control("escape").waitForExistence(timeout: 10), "the Mac keys come up on its side")
+        XCTAssertTrue(isLandscape, "the keys keep the app on its side")
+        control("Hide Keyboard").tap()
+        XCTAssertTrue(control("escape").waitForNonExistence(timeout: 10))
+        XCTAssertTrue(waitForLayout(landscape: true), "still on its side after the keys")
         XCTAssertTrue(visible(control("Portrait")))
 
-        control("Sound and Brightness").tap()
-        XCTAssertTrue(app.navigationBars["Sound & Brightness"].waitForExistence(timeout: 10), "sound and brightness open")
+        control("Sound").tap()
+        XCTAssertTrue(app.navigationBars["Sound"].waitForExistence(timeout: 10), "sound and brightness open")
         XCTAssertTrue(isLandscape)
         control("Done").tap()
-        XCTAssertTrue(app.navigationBars["Sound & Brightness"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Sound"].waitForNonExistence(timeout: 10))
         XCTAssertTrue(waitForLayout(landscape: true), "still on its side after sound and brightness")
 
-        // With the live screen off, the keyboard asks to turn it on first.
-        control("Turn Off Live Screen").tap()
-        XCTAssertTrue(visible(control("Turn On Live Screen")), "the live screen switch turns off")
-        control("Keyboard").tap()
+        // With the live screen off, the keys ask to turn it on first.
+        fromMore("Turn Off Live Screen")
+        XCTAssertTrue(waitFor("sharing", "sharing off"), "the live screen switch turns off")
+        control("Keys").tap()
         let alert = app.alerts["Turn on the live screen?"]
         XCTAssertTrue(alert.waitForExistence(timeout: 10), "the alert shows on its side")
         XCTAssertTrue(isLandscape)
         alert.buttons["Turn On"].tap()
-        XCTAssertTrue(app.navigationBars["Mac Keyboard"].waitForExistence(timeout: 10), "then the keyboard opens")
-        control("Done").tap()
-        XCTAssertTrue(app.navigationBars["Mac Keyboard"].waitForNonExistence(timeout: 10))
-        XCTAssertTrue(visible(control("Turn Off Live Screen")), "the live screen is on again")
+        XCTAssertTrue(control("escape").waitForExistence(timeout: 10), "then the keys come up")
+        control("Hide Keyboard").tap()
+        XCTAssertTrue(control("escape").waitForNonExistence(timeout: 10))
+        XCTAssertTrue(waitFor("sharing", "sharing on"), "the live screen is on again")
     }
 
     func testLeavingTheTabOrTheAppStandsItUpright() {
         launch()
         turnLandscape()
-        // As a pairing link would take you to the Mac tab while the tab bar is hidden.
-        control("Leave Screen Tab").tap()
-        XCTAssertTrue(waitForLayout(landscape: false), "leaving the Screen tab stands the app upright")
+        // As a pairing link would take you back to the Macs while the bars are hidden.
+        control("Leave Screen").tap()
+        XCTAssertTrue(waitForLayout(landscape: false), "leaving the screen stands the app upright")
 
-        app.tabBars.buttons["Screen"].tap()
-        XCTAssertTrue(waitForLayout(landscape: false), "coming back, the Screen tab is upright until asked")
+        app.buttons["Open Screen"].tap()
+        XCTAssertTrue(screen.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForLayout(landscape: false), "coming back, the screen is upright until asked")
         turnLandscape()
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 2)
@@ -258,7 +261,7 @@ final class ScreenLayoutUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.2)
         }
         XCTAssertTrue(isLandscape)
-        for name in ["Portrait", "Screen Options", "Next Space"] {
+        for name in ["Portrait", "More", "Next Space"] {
             XCTAssertTrue(visible(control(name)), "\(name) shows over the picture's edge at first")
             XCTAssertTrue(window.frame.contains(control(name).frame), "\(name) is whole; \(control(name).frame)")
         }
@@ -275,19 +278,31 @@ final class ScreenLayoutUITests: XCTestCase {
         XCTAssertTrue(visible(control("Portrait")), "the controls come back")
     }
 
-    /// Opens Screen Options: in the bar, in the bar's overflow when the largest text sizes leave it no room there, or
-    /// in the column on its side.
+    /// Opens More: in the bottom bar upright, or in the column on its side.
     private func openScreenOptions() {
-        if !visible(control("Screen Options")) {
-            let more = app.buttons.matching(NSPredicate(format: "label IN %@", ["More", "More Items", "Show More"])).firstMatch
-            if more.exists {
-                more.tap()
-            } else {
-                let labels = app.buttons.allElementsBoundByIndex.map(\.label)
-                XCTFail("no Screen Options and no overflow; buttons: \(labels)")
-            }
+        if !visible(control("More")) {
+            let labels = app.buttons.allElementsBoundByIndex.map(\.label)
+            XCTFail("no More; buttons: \(labels)")
         }
-        control("Screen Options").tap()
+        control("More").tap()
+    }
+
+    /// A choice in More, tapped where it is.
+    private func fromMore(_ title: String) {
+        openScreenOptions()
+        let choice = menuChoice(title)
+        // On its side the menu is taller than the screen. It opens upward from More, its first choices nearest the
+        // button, so the last ones (the live screen) are at its top and come into view as it scrolls down.
+        if !choice.waitForExistence(timeout: 3) || !choice.isHittable {
+            let item = menuChoice("Smooth Motion").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            item.press(forDuration: 0.01, thenDragTo: item.withOffset(CGVector(dx: 0, dy: 250)),
+                       withVelocity: .slow, thenHoldForDuration: 0.3)
+            settle()
+        }
+        XCTAssertTrue(choice.waitForExistence(timeout: 5), "\(title) is in More")
+        XCTAssertTrue(choice.isHittable, "\(title) is in view; \(choice.frame)")
+        choice.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        settle()
     }
 
     func testScreenOptionsOfferSmoothMotion() {
@@ -301,7 +316,7 @@ final class ScreenLayoutUITests: XCTestCase {
         XCTAssertEqual(smoothSetting, "smooth off")
         openScreenOptions()
         let item = menuItem("Smooth Motion")
-        XCTAssertTrue(item.waitForExistence(timeout: 5), "Screen Options has Smooth Motion, with the quality choices")
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "More has Smooth Motion, with the quality choices")
         let explanation = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "stutter")).firstMatch
         XCTAssertTrue(explanation.exists, "with its one-line explanation")
         item.tap()
@@ -370,13 +385,13 @@ final class ScreenLayoutUITests: XCTestCase {
         }
     }
 
-    /// A choice in the open Screen Options menu (not a copy of it in the bar or the column).
-    /// Drag to Scroll, from Screen Options (upright that's where it is), checked on the harness's readout.
+    /// A choice in the open More menu (not a copy of it in the bar or the column).
+    /// Drag to Scroll, from More, checked on the harness's readout.
     private func toggleDragToScroll() {
         let wanted = app.staticTexts["scroll"].label == "scroll on" ? "scroll off" : "scroll on"
-        app.buttons["Screen Options"].firstMatch.tap()
+        app.buttons["More"].firstMatch.tap()
         let choice = menuChoice("Drag to Scroll")
-        XCTAssertTrue(choice.waitForExistence(timeout: 5), "Drag to Scroll is in Screen Options")
+        XCTAssertTrue(choice.waitForExistence(timeout: 5), "Drag to Scroll is in More")
         choice.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(waitFor("scroll", wanted), "Drag to Scroll: \(wanted)")
     }
@@ -385,7 +400,7 @@ final class ScreenLayoutUITests: XCTestCase {
         app.collectionViews.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
     }
 
-    /// With the picture, the pointer and the numbers changing 60 times a second, each Screen Options choice takes one
+    /// With the picture, the pointer and the numbers changing 60 times a second, each More choice takes one
     /// tap: Sharp, Drag to Scroll and Smooth Motion, ten times over, upright and on its side.
     func testScreenOptionsTakeOneTapWhileLive() {
         var misses: [String] = []
@@ -403,7 +418,7 @@ final class ScreenLayoutUITests: XCTestCase {
                 // its idle timeout on each one.
                 for (item, readout, expected) in [("Sharp", "quality", "quality sharp"), ("Drag to Scroll", "scroll", "scroll on"),
                                                   ("Smooth Motion", "smooth", "smooth on")] {
-                    app.buttons["Screen Options"].firstMatch.tap()
+                    app.buttons["More"].firstMatch.tap()
                     let choice = menuChoice(item)
                     guard choice.waitForExistence(timeout: 5) else {
                         misses.append("\(side), round \(round): no \(item) in the menu")

@@ -1,11 +1,14 @@
 import SwiftUI
 
-/// The Mac's volume and brightness, whether its sound plays on this iPhone, and whether the picture waits for it.
+/// The Mac's sound on this iPhone, the Mac's own speakers (mute and volume) and brightness, and whether the picture
+/// waits for the sound.
 struct MacControlsSheet: View {
     var displayId: UInt32?
     @Binding var playSound: Bool
     var sound: MacAudioClient
     var sharing: Bool
+    /// The Mac's levels as read or set here, for the screen's Sound control.
+    var onLevels: ((MacLevels) -> Void)? = nil
     /// Lip-sync (`MediaSync`): off, the picture is never held back (the lowest delay); on, it waits for the sound.
     @AppStorage("screen.lipSync") private var lipSync = false
     @Environment(\.dismiss) private var dismiss
@@ -14,7 +17,7 @@ struct MacControlsSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Toggle("Play Mac Sound Here", systemImage: "speaker.wave.2", isOn: $playSound)
+                    Toggle("Play Mac Sound on iPhone", systemImage: "speaker.wave.2", isOn: $playSound)
                         .disabled(!sharing && !playSound)
                     Toggle(isOn: $lipSync) {
                         Label {
@@ -30,9 +33,9 @@ struct MacControlsSheet: View {
                 } footer: {
                     Text(soundNote)
                 }
-                MacLevelsSection(title: "Mac", displayId: displayId)
+                MacLevelsSection(title: "The Mac's Speakers", displayId: displayId, onLevels: onLevels)
             }
-            .navigationTitle("Sound & Brightness")
+            .navigationTitle("Sound")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -43,13 +46,15 @@ struct MacControlsSheet: View {
     }
 
     private var soundNote: String {
-        if !sharing { return "Turn on the live screen to hear your Mac here." }
+        if !sharing { return "Turn on the live screen to hear the Mac here." }
         if playSound, let error = sound.error { return error }
         if playSound, sound.playing, lipSync {
-            return "Your Mac's sound is playing here, in step with the picture, even while the Mac is muted."
+            return "The Mac's sound is playing here, in step with the picture. The iPhone's volume buttons set how loud."
         }
-        if playSound, sound.playing { return "Your Mac's sound is playing here, even while the Mac is muted." }
-        return "Hear your Mac on this iPhone, even while the Mac is muted. It keeps playing when the iPhone locks."
+        if playSound, sound.playing {
+            return "The Mac's sound is playing here. The iPhone's volume buttons set how loud; the Mac's own volume and mute don't change it."
+        }
+        return "Hear the Mac on this iPhone, whatever the Mac's own volume. It keeps playing when the iPhone locks."
     }
 }
 
@@ -80,13 +85,15 @@ private struct SoundTimingRow: View {
     }
 }
 
-/// The Mac's volume, mute and brightness, read from the Mac each time the section appears. Used by the Screen tab's
-/// sheet and by the Mac tab.
+/// The Mac's volume, mute and brightness, read from the Mac each time the section appears. Used by the screen's Sound
+/// sheet and by the Mac's More sheet.
 struct MacLevelsSection: View {
     var title: String
     /// Whose brightness: the display shown in the Screen tab, or the main display.
     var displayId: UInt32?
-    @Environment(HubStore.self) private var store
+    /// Each reading of the levels, and each answer to a change.
+    var onLevels: ((MacLevels) -> Void)? = nil
+    @Environment(MacConnection.self) private var mac
     @State private var levels: MacLevels?
     @State private var volume = 0.0
     @State private var brightness = 0.0
@@ -108,7 +115,11 @@ struct MacLevelsSection: View {
         } header: {
             Text(title)
         } footer: {
-            if levels != nil, let problem { Text(problem) }
+            if levels != nil, let problem {
+                Text(problem)
+            } else if levels?.muted != nil {
+                Text("Mute the Mac's speakers; you keep hearing it here.")
+            }
         }
         .task { await load() }
     }
@@ -127,8 +138,9 @@ struct MacLevelsSection: View {
                 .foregroundStyle(.secondary)
         }
         if let muted = levels.muted {
-            Toggle("Mute", systemImage: "speaker.slash", isOn: Binding(get: { muted }, set: { mute in
+            Toggle("Mute the Mac's Speakers", systemImage: "speaker.slash", isOn: Binding(get: { muted }, set: { mute in
                 self.levels?.muted = mute
+                if let levels = self.levels { onLevels?(levels) }
                 change(MacLevelsParams(displayId: displayId, muted: mute))
             }))
         }
@@ -153,8 +165,9 @@ struct MacLevelsSection: View {
 
     private func load() async {
         do {
-            let current: MacLevels = try await store.client.request(Method.macLevels, MacLevelsParams(displayId: displayId))
+            let current: MacLevels = try await mac.request(Method.macLevels, MacLevelsParams(displayId: displayId))
             levels = current
+            onLevels?(current)
             volume = current.volume ?? 0
             brightness = current.brightness ?? 0
             problem = nil
@@ -178,10 +191,11 @@ struct MacLevelsSection: View {
 
     /// The slider stays where the finger left it; the Mac's answer updates what's available and muted.
     private func change(_ params: MacLevelsParams) {
-        sender.send(params, store: store) { result in
+        sender.send(params, mac: mac) { result in
             switch result {
             case .success(let current):
                 levels = current
+                onLevels?(current)
                 problem = nil
             case .failure(let error):
                 problem = HubClient.describe(error)
@@ -197,7 +211,7 @@ final class LevelSender {
     private var waiting: MacLevelsParams?
     private var busy = false
 
-    func send(_ change: MacLevelsParams, store: HubStore, done: @escaping (Result<MacLevels, Error>) -> Void) {
+    func send(_ change: MacLevelsParams, mac: MacConnection, done: @escaping (Result<MacLevels, Error>) -> Void) {
         waiting = waiting.map { Self.merge($0, change) } ?? change
         guard !busy else { return }
         busy = true
@@ -205,7 +219,7 @@ final class LevelSender {
             while let next = waiting {
                 waiting = nil
                 do {
-                    let levels: MacLevels = try await store.client.request(Method.macLevels, next)
+                    let levels: MacLevels = try await mac.request(Method.macLevels, next)
                     done(.success(levels))
                 } catch {
                     done(.failure(error))

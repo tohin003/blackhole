@@ -1,182 +1,172 @@
 import SwiftUI
 
-/// The live picture's numbers: frames per second, the round trip to the Mac, the picture's delay when it's known, the
-/// data rate, the codec and how the picture comes (Tailscale's path over UDP, or TCP). A line under the navigation bar in portrait, which takes more lines rather than cut a
-/// number short, and a stack in the landscape margin. Tap it to keep just the frame rate, and again for everything.
+/// The live picture's numbers as one small badge: a disc whose colour says how the link is (`LinkLevel`: green, amber,
+/// red; grey before the first frame), with the frame rate on it. A tap opens a glass popover with the round trip, the
+/// picture's delay, the frame rate, the data rate, the codec and how the picture comes. It sits at the trailing end of
+/// the navigation bar upright and at the top of the leading margin on its side.
 struct StreamStatsView: View {
     var stats: StreamStats
     /// The round trip to the Mac in milliseconds, when known.
     var roundTripMs: Double?
-    /// The live numbers, read in this view's own body, so they redraw it alone and not the tab around it (whose
-    /// rebuilds took taps from an open menu); nil: `stats` and `roundTripMs` as given.
+    /// The live numbers, read in this view's own task once a second, so they redraw it alone and not the tab around it
+    /// (whose rebuilds took taps from an open menu), and the number doesn't flicker; nil: `stats` and `roundTripMs`.
     var live: (() -> (stats: StreamStats, roundTripMs: Double?))? = nil
-    /// A line (portrait) or a stack (the landscape margin).
-    var axis: Axis = .horizontal
-    /// Shows how the picture comes; a short margin drops it first (VoiceOver still says it).
-    var showingPath = true
-    /// Which numbers show: a short landscape margin keeps the timing (frame rate, round trip, delay), or the frame
-    /// rate alone, so the Spaces bar under them stays whole. VoiceOver and the large content viewer still give them all.
-    var limit = Limit.all
 
-    enum Limit {
-        case all, timing, frameRate
-    }
-    @AppStorage("screen.statsCollapsed") private var collapsed = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown: (stats: StreamStats, roundTripMs: Double?)?
+    @State private var level: LinkLevel?
+    @State private var showingDetails = false
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+
+    private var current: (stats: StreamStats, roundTripMs: Double?) { shown ?? (stats: stats, roundTripMs: roundTripMs) }
+    private var hasPicture: Bool { !current.stats.codec.isEmpty }
+    private var fps: Int { Int(current.stats.framesPerSecond.rounded()) }
 
     var body: some View {
-        Button {
-            withAnimation(reduceMotion ? nil : .snappy) { collapsed.toggle() }
-        } label: {
-            Group {
-                if axis == .horizontal { line } else { stack }
-            }
-            .font(.footnote.monospacedDigit())
-            .contentShape(.rect)
+        Button { showingDetails = true } label: {
+            badge
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        // The margin is narrow: its numbers grow with the text as far as it holds them, and the large content viewer
-        // shows them beyond that, as the system's bars do. The line under the navigation bar grows all the way.
-        .dynamicTypeSize(axis == .vertical ? ...DynamicTypeSize.xxxLarge : ...DynamicTypeSize.accessibility5)
+        .popover(isPresented: $showingDetails) {
+            details
+                .presentationCompactAdaptation(.popover)
+        }
+        .task(id: live == nil) { await follow() }
+        .onChange(of: stats) { _, _ in if live == nil { update() } }
         .accessibilityShowsLargeContentViewer {
-            Label(readings(path: true).map { [$0.value, $0.unit].filter { !$0.isEmpty }.joined(separator: " ") }
-                    .joined(separator: ", "),
-                  systemImage: "dot.radiowaves.left.and.right")
+            Label("\(word) · \(hasPicture ? "\(fps) fps" : "no picture")\(current.roundTripMs.map { " · \(ms($0)) ms" } ?? "")",
+                  systemImage: "circle.fill")
         }
         .accessibilityIdentifier("streamStats")
         .accessibilityLabel("Stream statistics")
-        .accessibilityValue(readings(path: true).map(\.spoken).joined(separator: ", "))
-        .accessibilityHint(collapsed ? "Shows the data rate, round trip and codec too." : "Shows only the frame rate.")
+        .accessibilityValue(spoken)
+        .accessibilityHint("Shows the round trip, the picture's delay, the data rate and the codec.")
     }
 
-    /// One line when it fits; else the timing over the data; a stack at the largest text sizes.
-    private var line: some View {
-        ViewThatFits(in: .horizontal) {
-            row(readings, icon: true)
-            VStack(spacing: 2) {
-                row(readings.filter { $0.timing }, icon: true)
-                row(readings.filter { !$0.timing }, icon: false)
-            }
-            VStack(spacing: 2) {
-                ForEach(readings) { reading($0) }
-            }
+    // MARK: The badge
+
+    /// 24 points across, a capsule for three digits; the width stays put while the number changes within two digits.
+    private var badge: some View {
+        let wide = hasPicture && fps >= 100
+        return Text(hasPicture ? "\(fps)" : "–")
+            .font(.system(size: 11, weight: .bold).monospacedDigit())
+            .foregroundStyle(Theme.onAccent)
+            .frame(width: wide ? 32 : 24, height: 24)
+            .background(Self.color(level), in: .capsule)
+            .overlay { ring }
+            .dynamicTypeSize(.large)
+    }
+
+    /// With Differentiate Without Colour: no ring when good, a thin ring when fair, a thick dashed one when poor.
+    @ViewBuilder private var ring: some View {
+        if differentiateWithoutColor, let level, level != .good {
+            Capsule()
+                .inset(by: -3)
+                .stroke(Self.color(level), style: level == .poor ? StrokeStyle(lineWidth: 2, dash: [3, 2])
+                                                                   : StrokeStyle(lineWidth: 1))
         }
-        .frame(maxWidth: .infinity, minHeight: 44)
     }
 
-    private func row(_ readings: [Reading], icon: Bool) -> some View {
-        HStack(spacing: 6) {
-            if icon { self.icon }
-            ForEach(Array(readings.enumerated()), id: \.element.id) { index, reading in
-                if index > 0 {
-                    Text(verbatim: "·")
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
+    static func color(_ level: LinkLevel?) -> Color {
+        switch level {
+        case .good: .green
+        case .fair: Theme.amber
+        case .poor: .red
+        case nil: .gray
+        }
+    }
+
+    private var word: String {
+        guard hasPicture else { return "No picture yet" }
+        switch level {
+        case .good: return "Good"
+        case .fair: return "Fair"
+        case .poor: return "Poor"
+        case nil: return "Measuring"
+        }
+    }
+
+    // MARK: The popover
+
+    private var details: some View {
+        let stats = current.stats
+        return Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+            GridRow {
+                HStack(spacing: 6) {
+                    Circle().fill(Self.color(level)).frame(width: 8, height: 8)
+                    Text(word).font(.headline)
                 }
-                self.reading(reading)
+                .gridCellColumns(2)
+            }
+            row("Ping", current.roundTripMs.map { "\(ms($0)) ms" })
+            row("Picture delay", stats.delayMs.map { "\(ms($0)) ms" })
+            row("Frame rate", hasPicture ? "\(fps) fps" + (stats.frameRateLimit.map { ", held to \($0)" } ?? "") : nil)
+            row("Data", hasPicture ? "\(rate(stats)) Mbit/s" : nil)
+            row("Picture", hasPicture ? [stats.codec, Self.path(stats.path)].filter { !$0.isEmpty }.joined(separator: " · ")
+                                      : nil)
+        }
+        .font(.subheadline.monospacedDigit())
+        .padding()
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func row(_ name: String, _ value: String?) -> some View {
+        if let value {
+            GridRow {
+                Text(name).foregroundStyle(.secondary)
+                Text(value).gridColumnAlignment(.trailing)
             }
         }
     }
 
-    /// Every number beside its unit when the margin is wide enough, else every number over its unit, each word on
-    /// one line (a word too wide for the margin draws a little smaller rather than break or cut).
-    private var stack: some View {
-        ViewThatFits(in: .horizontal) {
-            VStack(spacing: 6) {
-                ForEach(readings) { reading($0) }
-            }
-            VStack(spacing: 6) {
-                ForEach(readings) { reading in
-                    VStack(spacing: 0) {
-                        Text(reading.value)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.5)
-                        if !reading.unit.isEmpty {
-                            Text(reading.unit)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.5)
-                        }
-                    }
-                }
-            }
-        }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity, minHeight: 44)
-    }
+    // MARK: Reading
 
-    private var icon: some View {
-        Image(systemName: "dot.radiowaves.left.and.right")
-            .foregroundStyle(.secondary)
-            .accessibilityHidden(true)
-    }
-
-    private func reading(_ reading: Reading) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 3) {
-            Text(reading.value)
-            if !reading.unit.isEmpty {
-                Text(reading.unit)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .fixedSize()
-    }
-
-    /// One number and what it measures.
-    private struct Reading: Identifiable {
-        var id: String
-        var value: String
-        var unit: String
-        /// For VoiceOver: the number with its unit in words.
-        var spoken: String
-        /// How quick the picture is (frame rate, round trip, delay), rather than what it carries.
-        var timing: Bool
-    }
-
-    /// What's shown: every reading, less the path where there's no room for it.
-    private var readings: [Reading] {
-        let all = readings(path: showingPath)
-        switch limit {
-        case .all: return all
-        case .timing: return all.filter(\.timing)
-        case .frameRate: return all.filter { $0.id == "fps" }
+    /// Takes the live numbers once a second (and at once on appearing).
+    private func follow() async {
+        update()
+        guard live != nil else { return }
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(1))
+            update()
         }
     }
 
-    /// Timing first, then the data rate, the codec and the path.
-    private func readings(path: Bool) -> [Reading] {
-        let (stats, roundTripMs) = live?() ?? (stats: self.stats, roundTripMs: self.roundTripMs)
-        let fps = Int(stats.framesPerSecond.rounded())
-        // While the hub holds the frame rate down for the link or the motion, its target joins the number: "24/30 fps".
-        var list = [stats.frameRateLimit.map {
-            Reading(id: "fps", value: "\(fps)/\($0)", unit: "fps",
-                    spoken: "\(fps) frames per second, held to \($0) for the connection", timing: true)
-        } ?? Reading(id: "fps", value: "\(fps)", unit: "fps", spoken: "\(fps) frames per second", timing: true)]
-        guard !collapsed else { return list }
-        if let roundTripMs {
-            let ms = Int(roundTripMs.rounded())
-            list.append(Reading(id: "ping", value: "\(ms)", unit: "ms ping", spoken: "\(ms) milliseconds round trip",
-                                timing: true))
+    private func update() {
+        let now = live?() ?? (stats: stats, roundTripMs: roundTripMs)
+        shown = now
+        level = now.stats.codec.isEmpty ? nil
+            : LinkLevel.of(roundTripMs: now.roundTripMs, delayMs: now.stats.delayMs, previous: level)
+    }
+
+    private func ms(_ value: Double) -> Int { Int(value.rounded()) }
+
+    private func rate(_ stats: StreamStats) -> String {
+        stats.megabitsPerSecond.formatted(.number.precision(.fractionLength(stats.megabitsPerSecond < 10 ? 1 : 0)))
+    }
+
+    /// "Good, ping 18 milliseconds, 60 frames per second", then the rest.
+    private var spoken: String {
+        let stats = current.stats
+        guard hasPicture else { return "No picture yet" }
+        return [
+            word,
+            current.roundTripMs.map { "ping \(ms($0)) milliseconds" },
+            "\(fps) frames per second" + (stats.frameRateLimit.map { ", held to \($0) for the connection" } ?? ""),
+            stats.delayMs.map { "picture \(ms($0)) milliseconds behind the Mac" },
+            "\(rate(stats)) megabits per second",
+            "\(stats.codec) \(Self.spoken(path: stats.path))",
+        ].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// How the picture comes, for the popover: straight to the Mac, or through a relay.
+    private static func path(_ path: String) -> String {
+        switch path {
+        case "Direct": "direct"
+        case "Relay": "relayed"
+        case "DERP": "relayed (DERP)"
+        default: path
         }
-        if let delay = stats.delayMs {
-            let ms = Int(delay.rounded())
-            list.append(Reading(id: "delay", value: "\(ms)", unit: "ms delay", spoken: "\(ms) milliseconds behind the Mac",
-                                timing: true))
-        }
-        let rate = stats.megabitsPerSecond.formatted(.number.precision(.fractionLength(stats.megabitsPerSecond < 10 ? 1 : 0)))
-        list.append(Reading(id: "rate", value: rate, unit: "Mbit/s", spoken: "\(rate) megabits per second", timing: false))
-        // "HEVC 4:4:4": the codec, then its chroma as the qualifier (its own line in the margin).
-        let codec = stats.codec.split(separator: " ", maxSplits: 1).map(String.init)
-        if let name = codec.first {
-            list.append(Reading(id: "codec", value: name, unit: codec.count > 1 ? codec[1] : "", spoken: stats.codec,
-                                timing: false))
-        }
-        if path, !stats.path.isEmpty {
-            list.append(Reading(id: "path", value: stats.path, unit: "", spoken: Self.spoken(path: stats.path),
-                                timing: false))
-        }
-        return list
     }
 
     /// The path in words, for VoiceOver.

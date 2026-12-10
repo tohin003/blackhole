@@ -27,6 +27,10 @@ final class HubClient {
         if case .connected = state { true } else { false }
     }
 
+    var connectedHost: String? {
+        if case .connected(let host) = state { host } else { nil }
+    }
+
     /// Connects and says hello. Returns the hub's greeting.
     func connect(_ settings: HubSettings, device: String) async throws -> HelloResult {
         disconnect()
@@ -56,13 +60,18 @@ final class HubClient {
             throw WireError.badRequest("Bad address \(host)")
         }
         var urlRequest = URLRequest(url: url, timeoutInterval: 6)
-        urlRequest.setValue("Bearer \(settings.token)", forHTTPHeaderField: WireProtocol.authorizationHeader)
+        if !settings.token.isEmpty {
+            urlRequest.setValue("Bearer \(settings.token)", forHTTPHeaderField: WireProtocol.authorizationHeader)
+        }
         let task = session.webSocketTask(with: urlRequest)
         task.maximumMessageSize = 48 * 1024 * 1024
         self.task = task
         task.resume()
         Task { await receiveLoop(task, attempt: attempt) }
-        let hello: HelloResult = try await request(Method.hello, HelloParams(channel: "control", device: device),
+        let hello: HelloResult = try await request(Method.hello,
+                                                   HelloParams(channel: "control", device: device,
+                                                               token: settings.token.isEmpty ? nil : settings.token,
+                                                               appExpires: SigningInfo.expiration, platform: "iOS"),
                                                    timeout: .seconds(6))
         return hello
     }
@@ -91,7 +100,7 @@ final class HubClient {
     }
 
     func raw(_ method: String, params: JSONValue?, timeout: Duration) async throws -> JSONValue {
-        guard let task, isConnected || method == Method.hello else { throw WireError.failed("Not connected to your Mac.") }
+        guard let task, isConnected || method == Method.hello else { throw WireError.failed("Not connected to this Mac.") }
         let id = nextId
         nextId += 1
         let frame = ClientFrame(id: id, method: method, params: params)
@@ -104,7 +113,7 @@ final class HubClient {
             }
             Task { [weak self] in
                 try? await Task.sleep(for: timeout)
-                self?.resolve(id, .failure(WireError.failed("Your Mac didn't answer in time.")))
+                self?.resolve(id, .failure(WireError.failed("The Mac didn't answer in time.")))
             }
         }
     }
@@ -166,13 +175,17 @@ final class HubClient {
     }
 
     static func describe(_ error: Error) -> String {
-        if let wire = error as? WireError { return wire.message }
+        if let wire = error as? WireError {
+            return wire.code == WireError.unauthorized.code
+                ? "This Mac doesn't link devices by itself. Open the pairing link from Blackhole's menu on the Mac."
+                : wire.message
+        }
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain {
             switch ns.code {
             case NSURLErrorBadServerResponse: return "Your Mac refused the pairing token."
             case NSURLErrorTimedOut, NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost, NSURLErrorNetworkConnectionLost:
-                return "Can't reach your Mac. Check that Tailscale is on here and on the Mac, and that the Mac is awake."
+                return "Can't reach it. Check that Tailscale is on here and on the Mac, and that the Mac is awake."
             case NSURLErrorNotConnectedToInternet: return "This iPhone is offline."
             default: break
             }

@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// The Screen tab around the picture.
-/// - Portrait: the stream's numbers in a line above the picture and the Spaces bar below it; the controls are in the
-///   navigation bar.
+/// The screen around the picture.
+/// - Portrait: the controls, the Spaces and the stream's badge with them, are in the navigation bar and the bottom bar
+///   (`ScreenControls.toolbar`).
 /// - Landscape: the bars give way and the picture fills the height. The controls stand in a glass column in one
-///   margin and the numbers and Spaces in the other, inside the safe area (clear of the Dynamic Island), and nothing
+///   margin and the badge and Spaces in the other, inside the safe area (clear of the Dynamic Island), and nothing
 ///   covers the picture. When a wide display leaves the margins too narrow for that, both float over the picture's
 ///   edges and fade after a few seconds; the button left at the edge brings them back.
 ///
@@ -15,7 +15,7 @@ struct ScreenStage<Picture: View>: View {
     var aspectRatio: CGFloat
     var zoomed: Bool
     var controls: ScreenControls
-    /// The stream's numbers; nil until the picture streams.
+    /// The stream's badge, for the landscape margin; nil until the picture streams.
     var stats: StreamStatsView?
     var spaces: SpacesBar
     @ViewBuilder var picture: Picture
@@ -23,30 +23,30 @@ struct ScreenStage<Picture: View>: View {
 
     var body: some View {
         // The outer reader keeps to the safe area and the inner one, on its side, takes the whole screen; between
-        // them they give the insets (a reader that ignores the safe area reports none of its own).
+        // them they give the insets (a reader that ignores the safe area reports none of its own). The middle one ends
+        // where a keyboard starts, and the picture keeps above it (`StreamRoom`).
         GeometryReader { safe in
-            GeometryReader { full in
-                let layout = StageLayout(full: full.frame(in: .global), safe: safe.frame(in: .global),
-                                         rightToLeft: layoutDirection == .rightToLeft, aspectRatio: aspectRatio,
-                                         landscape: landscape)
-                ZStack {
-                    picture
-                        .frame(width: layout.picture.width, height: layout.picture.height)
-                    if landscape {
-                        LandscapeMargins(layout: layout, controls: controls, stats: stats, spaces: spaces)
+            GeometryReader { keys in
+                GeometryReader { full in
+                    let room = StreamRoom.frame(container: full.frame(in: .global), keyboardTop: keys.frame(in: .global).maxY)
+                    let layout = StageLayout(full: room, safe: safe.frame(in: .global),
+                                             rightToLeft: layoutDirection == .rightToLeft, aspectRatio: aspectRatio,
+                                             landscape: landscape)
+                    ZStack {
+                        picture
+                            .frame(width: layout.picture.width, height: layout.picture.height)
+                        if landscape {
+                            LandscapeMargins(layout: layout, controls: controls, stats: stats, spaces: spaces)
+                        }
                     }
+                    .frame(width: room.width, height: room.height)
+                    .frame(width: full.size.width, height: full.size.height, alignment: .top)
                 }
-                .frame(width: full.size.width, height: full.size.height)
+                .ignoresSafeArea(landscape ? .all : .keyboard, edges: landscape ? .all : .bottom)
             }
-            .ignoresSafeArea(edges: landscape ? .all : [])
+            .ignoresSafeArea(.container, edges: landscape ? .all : [])
         }
         .background(landscape ? Color.black : Color.clear)
-        .safeAreaBar(edge: .top) {
-            if !landscape, let stats { stats.padding(.horizontal) }
-        }
-        .safeAreaBar(edge: .bottom) {
-            if !landscape && !zoomed { spaces }
-        }
         .toolbarVisibility(landscape ? .hidden : .automatic, for: .navigationBar)
         .preference(key: StageHidesBarsKey.self, value: landscape)
         // Full screen on its side: the home indicator fades, and a swipe up from the bottom of the picture (the Dock
@@ -64,6 +64,18 @@ nonisolated struct StageHidesBarsKey: PreferenceKey {
 
     static func reduce(value: inout Bool, nextValue: () -> Bool) {
         value = value || nextValue()
+    }
+}
+
+/// The picture's room while typing: the Mac's screen stays in view above the keyboard (the iPhone's, or the Mac keys in
+/// its place, with the strip on it) and keeps its zoom and taps there; with no keyboard up it has the whole container.
+enum StreamRoom {
+    /// `container` down to `keyboardTop`, in the same coordinates; all of it when the keyboard's top is at or below its
+    /// bottom.
+    static func frame(container: CGRect, keyboardTop: CGFloat) -> CGRect {
+        var room = container
+        room.size.height = max(0, min(container.maxY, keyboardTop) - container.minY)
+        return room
     }
 }
 
@@ -107,7 +119,7 @@ private struct StageLayout {
     }
 }
 
-/// The landscape margins: the numbers and Spaces on the leading side, the controls on the trailing side. In the
+/// The landscape margins: the badge and Spaces on the leading side, the controls on the trailing side. In the
 /// overlay fallback they fade a few seconds after the last touch on them (never while VoiceOver or Switch Control is
 /// on), leaving a button to bring them back. Faded, they stay in place, so a menu opened from them stays open.
 private struct LandscapeMargins: View {
@@ -181,15 +193,16 @@ private struct LandscapeMargins: View {
         }
     }
 
-    /// The numbers at the top and the Spaces at the bottom, the Spaces always whole. In a short column (the frame rate
-    /// held at "24/30", more Spaces, larger text) the numbers give way first: the timing only, then the frame rate, then
-    /// none (VoiceOver and the large content viewer still give them). Before, the column scrolled instead, and the end of
-    /// the Spaces bar (Next Space) was cut off at the bottom.
+    /// The badge at the top and the Spaces at the bottom, the Spaces always whole: in a column too short for both
+    /// (more Spaces, larger text) the badge gives way first. Before, the column scrolled instead, and the end of the
+    /// Spaces bar (Next Space) was cut off at the bottom.
     private var leading: some View {
         ViewThatFits(in: .vertical) {
-            column(.all)
-            column(.timing)
-            column(.frameRate)
+            VStack(spacing: 10) {
+                stats
+                Spacer(minLength: 0)
+                spaces.axis(.vertical)
+            }
             VStack(spacing: 10) {
                 Spacer(minLength: 0)
                 spaces.axis(.vertical)
@@ -199,49 +212,6 @@ private struct LandscapeMargins: View {
             }
             .scrollIndicators(.hidden)
         }
-    }
-
-    private func column(_ limit: StreamStatsView.Limit) -> some View {
-        VStack(spacing: 10) {
-            numbers(limit)
-            Spacer(minLength: 0)
-            spaces.axis(.vertical)
-        }
-    }
-
-    /// Over the picture (the overlay fallback) the numbers sit on glass, to stay legible on any screen. That column is
-    /// short (a wide display), so it leaves out the path, which VoiceOver still says: with it, Next Space was cut off.
-    @ViewBuilder private func numbers(_ limit: StreamStatsView.Limit) -> some View {
-        if let stats {
-            stats.axis(.vertical)
-                .path(!layout.overlay)
-                .limit(limit)
-                .padding(.vertical, layout.overlay ? 6 : 0)
-                .glassEffect(layout.overlay ? .regular : .identity, in: .rect(cornerRadius: 18))
-        }
-    }
-}
-
-extension StreamStatsView {
-    /// The same readout, laid out along `axis`.
-    func axis(_ axis: Axis) -> StreamStatsView {
-        var copy = self
-        copy.axis = axis
-        return copy
-    }
-
-    /// The same readout, with or without the path.
-    func path(_ shown: Bool) -> StreamStatsView {
-        var copy = self
-        copy.showingPath = shown
-        return copy
-    }
-
-    /// The same readout, with only some of its numbers.
-    func limit(_ limit: Limit) -> StreamStatsView {
-        var copy = self
-        copy.limit = limit
-        return copy
     }
 }
 

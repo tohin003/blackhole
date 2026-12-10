@@ -15,6 +15,8 @@ import UIKit
 final class MacAudioClient {
     private(set) var playing = false
     private(set) var error: String?
+    /// Counts each time the Mac's sound starts being heard here after quiet (`SoundStartDetector`).
+    private(set) var soundStarts = 0
 
     @ObservationIgnored private var task: URLSessionWebSocketTask?
     @ObservationIgnored private var generation = 0
@@ -98,7 +100,9 @@ final class MacAudioClient {
                 playing = false
             }
         }
-        let _: HelloResult = try await call(task, Method.hello, HelloParams(channel: "audio", device: UIDevice.current.name))
+        let _: HelloResult = try await call(task, Method.hello,
+                                            HelloParams(channel: "audio", device: UIDevice.current.name,
+                                                        token: settings.token.isEmpty ? nil : settings.token, platform: "iOS"))
         let transport = await openTransport(task)
         let format: MacAudioFormat
         do {
@@ -299,6 +303,7 @@ final class MacAudioClient {
         try? session.setPreferredIOBufferDuration(Self.ioBufferDuration)
         try session.setActive(true)
         let output = SoundOutput(format: format, floorMs: floorMs)
+        output.onSoundStart = { [weak self] in Task { @MainActor in self?.soundStarts += 1 } }
         try output.start()
         self.output = output
         observe(output.audioEngine)

@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import Foundation
 
@@ -42,6 +43,22 @@ nonisolated final class SoundOutput: @unchecked Sendable {
     /// When the player was first seen with nothing left to play, while it stays so.
     private var dryAt: Int64?
     private var running = false
+    private var starts = SoundStartDetector()
+
+    /// Real sound started after quiet (`SoundStartDetector`); called on the output's queue. Set before `start`.
+    var onSoundStart: (@Sendable () -> Void)?
+
+    /// The loudest sample in a buffer, 0...1.
+    private static func peak(_ pcm: AVAudioPCMBuffer) -> Float {
+        guard let channels = pcm.floatChannelData else { return 0 }
+        var peak: Float = 0
+        for channel in 0..<Int(pcm.format.channelCount) {
+            var channelPeak: Float = 0
+            vDSP_maxmgv(channels[channel], 1, &channelPeak, vDSP_Length(pcm.frameLength))
+            peak = max(peak, channelPeak)
+        }
+        return peak
+    }
 
     /// `format`: the decoders' PCM (48 kHz stereo float); `floorMs`: the least sound to hold (the path's).
     init(format: AVAudioFormat, floorMs: Double) {
@@ -132,6 +149,7 @@ nonisolated final class SoundOutput: @unchecked Sendable {
     private func add(_ pcm: AVAudioPCMBuffer, captureTime: Int64?) {
         guard running, pcm.frameLength > 0 else { return }
         let now = TransportClock.now()
+        if starts.feed(peak: Self.peak(pcm), at: Double(now) / Double(TransportClock.second)) { onSoundStart?() }
         readLatency(now: now)
         let frameMs = Double(pcm.frameLength) / format.sampleRate * 1000
         let arrival = captureTime.flatMap { MacClock.shared.milliseconds(since: $0, now: now) }

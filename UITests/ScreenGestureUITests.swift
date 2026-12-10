@@ -93,31 +93,45 @@ final class ScreenGestureUITests: XCTestCase {
         }
     }
 
-    func testScrollBarPinchAndDragToScroll() {
-        launch()
-
-        // The scroll bar along the right edge: dragging it down scrolls down, in any mode.
-        var before = count
-        drag(from: point(0.985, 0.4), to: point(0.985, 0.65))
-        settle()
-        XCTAssertEqual(last, "scroll down", "the scroll bar scrolls; \(recent); screen \(screen.frame) window \(app.windows.firstMatch.frame)")
-        XCTAssertGreaterThan(count, before, recent)
-
-        // Drag to scroll: a drag scrolls (content follows the finger), a pinch zooms, and a tap still clicks.
+    /// Turns Drag to Scroll on or off on the harness.
+    private func setScroll(_ on: Bool, file: StaticString = #filePath, line: UInt = #line) {
         let toggle = app.switches["scrollMode"]
-        toggle.tap()
-        if toggle.value as? String != "1" { toggle.switches.firstMatch.tap() }
-        XCTAssertEqual(toggle.value as? String, "1", "scroll mode is on")
-        before = count
+        let wanted = on ? "1" : "0"
+        if toggle.value as? String != wanted { toggle.tap() }
+        if toggle.value as? String != wanted { toggle.switches.firstMatch.tap() }
+        XCTAssertEqual(toggle.value as? String, wanted, "Drag to Scroll is \(on ? "on" : "off")", file: file, line: line)
+    }
+
+    /// Drag to Scroll is on from the start: a drag scrolls, the content following the finger, from the right edge too
+    /// (where the scroll bar was) and nothing else; a pinch zooms, a tap clicks, and zoomed in a drag still scrolls.
+    /// Turned off, a drag does what it did before: zoomed in it pans; whole, an up-and-down drag sends nothing.
+    func testDragScrollsByDefault() {
+        launch()
+        XCTAssertEqual(app.switches["scrollMode"].value as? String, "1", "Drag to Scroll starts on")
+
+        var before = count
         drag(from: point(0.5, 0.42), to: point(0.5, 0.6))
         settle()
-        XCTAssertEqual(last, "scroll up", "a drag scrolls in scroll mode; \(recent)")
+        XCTAssertEqual(last, "scroll up", "a drag scrolls, the content following the finger; \(recent)")
         XCTAssertGreaterThan(count, before, recent)
+
+        before = count
+        drag(from: point(0.985, 0.6), to: point(0.985, 0.4))
+        settle()
+        XCTAssertEqual(last, "scroll down", "a drag from the right edge scrolls; \(recent)")
+        XCTAssertGreaterThan(count, before, recent)
+        before = count
+        drag(from: point(0.985, 0.5), to: point(0.6, 0.5))
+        settle()
+        XCTAssertEqual(last, "scroll sideways", "a sideways drag from the right edge scrolls the Mac; \(recent)")
+        XCTAssertGreaterThan(count, before, recent)
+        XCTAssertFalse(recent.contains("lick"), "a drag from the edge never clicks; \(recent)")
+        XCTAssertEqual(app.staticTexts["page"].label, "page 0", "and never pages")
 
         before = count
         screen.pinch(withScale: 2.5, velocity: 2)
         settle()
-        XCTAssertEqual(app.staticTexts["zoom"].label, "zoomed", "a pinch zooms in scroll mode")
+        XCTAssertEqual(app.staticTexts["zoom"].label, "zoomed", "a pinch zooms")
         XCTAssertEqual(count, before, "a pinch sends nothing to the Mac; \(recent)")
 
         before = count
@@ -125,10 +139,31 @@ final class ScreenGestureUITests: XCTestCase {
         settle()
         XCTAssertEqual(last, "click 1", "a tap clicks when zoomed; \(recent)")
         XCTAssertEqual(count, before + 1, recent)
+
+        before = count
+        drag(from: point(0.5, 0.4), to: point(0.5, 0.6))
+        settle()
+        XCTAssertEqual(last, "scroll up", "zoomed in, a drag still scrolls the Mac; \(recent)")
+        XCTAssertGreaterThan(count, before, recent)
+
+        setScroll(false)
+        before = count
+        drag(from: point(0.5, 0.5), to: point(0.3, 0.5))
+        settle()
+        XCTAssertEqual(count, before, "off and zoomed in, a drag pans, sending nothing; \(recent)")
+        screen.pinch(withScale: 0.3, velocity: -2)
+        settle()
+        XCTAssertEqual(app.staticTexts["zoom"].label, "whole")
+        before = count
+        drag(from: point(0.5, 0.42), to: point(0.5, 0.6))
+        settle()
+        XCTAssertEqual(count, before, "off and whole, an up-and-down drag sends nothing; \(recent)")
+        XCTAssertEqual(app.staticTexts["page"].label, "page 0", "and doesn't page")
     }
 
     func testSwipeChangesSpaceWithoutClicking() {
         launch()
+        setScroll(false)
         let before = count
         // Most of the way across: the pager turns the page whatever the speed.
         point(0.85, 0.5).press(forDuration: 0.05, thenDragTo: point(0.1, 0.5),
@@ -198,10 +233,11 @@ final class ScreenGestureUITests: XCTestCase {
         }
     }
 
-    /// Double-tap and drag drags with the Mac's mouse, the pager never takes it, and a held second touch picks up; a
-    /// plain double tap still double-clicks and a single drag still swipes to the next Space.
+    /// With Drag to Scroll off: double-tap and drag drags with the Mac's mouse, the pager never takes it, and a held
+    /// second touch picks up; a plain double tap still double-clicks and a single drag still swipes to the next Space.
     func testDoubleTapAndDragDragsTheMouse() {
         launchForDoubleTaps()
+        setScroll(false)
 
         var before = count
         // (On the picture: upright, the 16:10 picture spans about 0.31 to 0.69 of the view's height.)
@@ -255,10 +291,7 @@ final class ScreenGestureUITests: XCTestCase {
     func testDoubleTapAndDragWithScrollZoomAndLandscape() {
         launchForDoubleTaps()
 
-        let toggle = app.switches["scrollMode"]
-        toggle.tap()
-        if toggle.value as? String != "1" { toggle.switches.firstMatch.tap() }
-        XCTAssertEqual(toggle.value as? String, "1", "scroll mode is on")
+        setScroll(true)
         var dragsBefore = drags()
         var scrollsBefore = scrolls
         doubleTapDrag(from: point(0.4, 0.4), to: point(0.4, 0.65))
@@ -274,8 +307,7 @@ final class ScreenGestureUITests: XCTestCase {
         screen.pinch(withScale: 2.5, velocity: 2)
         settle()
         XCTAssertEqual(app.staticTexts["zoom"].label, "zoomed")
-        toggle.tap()
-        if toggle.value as? String != "0" { toggle.switches.firstMatch.tap() }
+        setScroll(false)
         dragsBefore = drags()
         doubleTapDrag(from: point(0.45, 0.5), to: point(0.6, 0.6))
         settle()

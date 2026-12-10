@@ -2,22 +2,25 @@
 import CoreVideo
 import SwiftUI
 
-/// For screenshots and UI tests (`-screenLayoutTest YES`, debug builds only): the Screen tab's own layout (the stage,
-/// the controls in the navigation bar or beside the picture, the stream's numbers and the Spaces bar) around a made-up
-/// Mac screen, in the same tabs and navigation stack, upright and on its side. Nothing connects; the sheets open with
-/// nothing behind them. `-screenLayoutAspect 1.78` draws a wider display (the landscape overlay),
-/// `-screenLayoutStart landscape` lays it on its side at once, `-screenLayoutSheet keyboard|sound` opens a sheet,
-/// `-screenLayoutSwitchesOn YES` turns on Drag to Scroll and the privacy screen, `-screenLayoutVideo YES` shows the
+/// For screenshots and UI tests (`-screenLayoutTest YES`, debug builds only): a Mac screen's own layout (the stage,
+/// the controls in the bars or beside the picture, the stream's numbers and the Spaces) around a made-up Mac screen,
+/// pushed in a navigation stack as the app does, upright and on its side. Nothing connects; the sheets talk to a
+/// made-up Mac (`DemoHub`). `-screenLayoutAspect 1.78` draws a wider display (the landscape overlay),
+/// `-screenLayoutStart landscape` lays it on its side at once, `-screenLayoutSheet keyboard|sound` brings up the keys or
+/// the sound sheet, `-screenLayoutSwitchesOn YES` turns on Drag to Scroll and the lock, `-screenLayoutVideo YES` shows the
 /// picture through the video path (`VideoFeed`, `VideoSurfaceView`) with the Mac's pointer drawn here,
 /// `-screenLayoutFrameLimit 30` shows the readout as when the hub holds the frame rate down, and `-harnessReadout YES`
-/// shows what the picture sends, for the UI tests. With the live screen off, Keyboard asks to turn it on, as the tab
+/// shows what the picture sends, for the UI tests. With the live screen off, Keys asks to turn it on, as the screen
 /// does.
 struct ScreenLayoutHarness: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.scenePhase) private var scenePhase
-    @State private var store = HubStore()
+    @State private var mac = MacConnection(record: MacRecord(id: "harness", name: "Studio", hosts: ["127.0.0.1"],
+                                                             port: WireProtocol.defaultPort, tokenAccount: "harness"),
+                                           demo: (.online(host: "127.0.0.1"), nil))
     @State private var sound = MacAudioClient()
-    @State private var section = 1
+    /// The screen is pushed over a stand-in for the Macs list, as in the app.
+    @State private var path: [Int] = [1]
     @State private var scrollMode = false
     @State private var zoomed = false
     /// The pager and the made-up Mac's Spaces: the one it's on, and the switches asked of it.
@@ -33,8 +36,11 @@ struct ScreenLayoutHarness: View {
     @State private var sharing = true
     @State private var privacy: Bool? = false
     @State private var playSound = false
-    @State private var showingKeyboard = false
+    @State private var keysUp = false
+    @State private var keyboard = MacKeyboard()
+    @State private var showingMacKeys = false
     @State private var showingControls = false
+    @State private var showingGestures = false
     @State private var askToTurnOn = false
     @State private var barsHidden = false
     @State private var inputs: [String] = []
@@ -73,7 +79,7 @@ struct ScreenLayoutHarness: View {
     init() {
         let asked = UserDefaults.standard.double(forKey: "screenLayoutAspect")
         aspect = asked > 0 ? asked : 16.0 / 10
-        image = Self.makeImage(aspect: aspect)
+        image = DemoScreen.makeImage(aspect: aspect)
         if UserDefaults.standard.bool(forKey: "screenLayoutVideo") { _feed = State(initialValue: Self.makeFeed(showing: image)) }
     }
 
@@ -118,33 +124,35 @@ struct ScreenLayoutHarness: View {
 
     var body: some View {
         let _ = RenderCount.tick("tab")
-        TabView(selection: $section) {
-            Tab("Screen", systemImage: "display", value: 1) {
-                NavigationStack {
+        NavigationStack(path: $path) {
+            Button("Open Screen") { path = [1] }
+                .navigationTitle("Macs")
+                .navigationDestination(for: Int.self) { _ in
                     ScreenStage(landscape: landscape, aspectRatio: display.aspectRatio, zoomed: zoomed, controls: controls,
-                                // As the Screen tab: the live numbers are read by the readout alone.
-                                stats: asBeforeA1 && liveMode
-                                    ? StreamStatsView(stats: live.stats, roundTripMs: 18)
-                                    : StreamStatsView(stats: stats, roundTripMs: 18,
-                                                      live: liveMode ? { [live] in (stats: live.stats, roundTripMs: Double(18)) } : nil),
-                                spaces: SpacesBar(spaces: spaces, current: follower.page, switching: follower.switching != nil,
-                                                  onStep: step, onMissionControl: {})) {
+                                stats: statsBadge, spaces: spacesBar) {
                         pager
                     }
-                    .navigationTitle(title)
+                    .navigationTitle("Studio")
+                    .navigationSubtitle(title)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         if !barsHidden { controls.toolbar }
                     }
-                    .toolbarVisibility(zoomed || landscape ? .hidden : .automatic, for: .tabBar)
+                    .toolbarVisibility(zoomed || landscape || keysUp ? .hidden : .automatic, for: .bottomBar)
                     .onPreferenceChange(StageHidesBarsKey.self) { hidden in barsHidden = hidden }
+                    .background(Color.black.ignoresSafeArea())
+                    .background {
+                        KeyCatcher(keyboard: keyboard, active: $keysUp, showingMacKeys: $showingMacKeys)
+                    }
+                    .onChange(of: keysUp) { _, up in
+                        if !up {
+                            keyboard.releaseAll()
+                            showingMacKeys = false
+                        }
+                    }
                 }
-            }
-            Tab("Mac", systemImage: "laptopcomputer", value: 2) {
-                Text("Mac")
-            }
         }
-        .environment(store)
+        .environment(mac)
         .background {
             GeometryReader { geometry in
                 Color.clear
@@ -155,20 +163,16 @@ struct ScreenLayoutHarness: View {
         .alert("Turn on the live screen?", isPresented: $askToTurnOn) {
             Button("Turn On") {
                 sharing = true
-                showingKeyboard = true
+                keysUp = true
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Blackhole records your Mac's screen while you watch it here, and stops when you leave or turn it off.")
+            Text("Blackhole records the Mac's screen while you watch it here, and stops when you leave or turn it off.")
         }
-        .sheet(isPresented: $showingKeyboard) {
-            MacKeyboardSheet(displayId: displayId)
-                .environment(store)
-                .presentationDetents([.height(320), .medium])
-        }
+        .sheet(isPresented: $showingGestures) { GesturesHelp() }
         .sheet(isPresented: $showingControls) {
             MacControlsSheet(displayId: displayId, playSound: $playSound, sound: sound, sharing: sharing)
-                .environment(store)
+                .environment(mac)
                 .presentationDetents([.medium, .large])
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
@@ -177,6 +181,7 @@ struct ScreenLayoutHarness: View {
             if readout { readoutStrip.padding(.top, landscape ? 0 : 130) }
         }
         .task {
+            keyboard.send = { record($0) }
             let defaults = UserDefaults.standard
             _ = follower.received(spaces)
             if defaults.bool(forKey: "screenLayoutResetSmooth") { smooth = false }
@@ -190,13 +195,13 @@ struct ScreenLayoutHarness: View {
             guard let sheet = defaults.string(forKey: "screenLayoutSheet") else { return }
             // After the turn has finished: a sheet asked for mid-turn may not appear.
             try? await Task.sleep(for: .seconds(3))
-            showingKeyboard = sheet == "keyboard"
+            keysUp = sheet == "keyboard"
             showingControls = sheet == "sound"
         }
         // As the Screen tab does.
         .onChange(of: landscape) { zoomed = false }
-        .onChange(of: section) { _, section in
-            if section != 1 { OrientationLock.shared.standUpright() }
+        .onChange(of: path) { _, path in
+            if path.isEmpty { OrientationLock.shared.standUpright() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { OrientationLock.shared.standUpright() }
@@ -209,7 +214,7 @@ struct ScreenLayoutHarness: View {
             let invites = follower.invitesSwitch(space.id)
             SpacePage(space: space, live: live, invitesSwitch: invites, snapshot: image, feed: feed) {
                 RemoteScreenView(image: image, live: live, displayId: displayId, scrollMode: scrollMode,
-                                 showsRail: !landscape, zoomed: $zoomed, video: live ? feed : nil,
+                                 zoomed: $zoomed, video: live ? feed : nil,
                                  displayWidth: display.width, dimmed: invites) { input in
                     record(input)
                 }
@@ -218,20 +223,38 @@ struct ScreenLayoutHarness: View {
         }
     }
 
+    private var spacesBar: SpacesBar {
+        SpacesBar(spaces: spaces, current: follower.page, switching: follower.switching != nil, onStep: step,
+                  onMissionControl: {})
+    }
+
+    /// As the screen: the live numbers are read by the badge alone.
+    private var statsBadge: StreamStatsView {
+        asBeforeA1 && liveMode
+            ? StreamStatsView(stats: live.stats, roundTripMs: 18)
+            : StreamStatsView(stats: stats, roundTripMs: 18,
+                              live: liveMode ? { [live] in (stats: live.stats, roundTripMs: Double(18)) } : nil)
+    }
+
     private var controls: ScreenControls {
         ScreenControls(landscape: landscape, canRotate: OrientationLock.shared.canRotate, sharing: sharing,
-                       privacy: privacy, soundPlaying: playSound, scrollMode: $scrollMode, displays: [display],
+                       locked: privacy, soundPlaying: playSound, keysUp: keysUp, scrollMode: $scrollMode,
+                       displays: [display],
                        displayId: asBeforeA1 ? Binding(get: { displayId }, set: { displayId = $0 }) : $displayId,
                        quality: asBeforeA1 ? Binding(get: { quality }, set: { quality = $0 }) : $quality, smooth: $smooth,
+                       spaces: spacesBar,
+                       stats: statsBadge,
                        rotate: {
                            if landscape { OrientationLock.shared.standUpright() } else { OrientationLock.shared.allowLandscape() }
                        },
                        toggleSharing: { sharing.toggle() },
-                       setPrivacy: { on in privacy = on },
-                       showKeyboard: {
-                           if sharing { showingKeyboard = true } else { askToTurnOn = true }
+                       setLocked: { on in privacy = on },
+                       toggleKeys: {
+                           if sharing { keysUp.toggle() } else { askToTurnOn = true }
                        },
-                       showSoundAndBrightness: { showingControls = true },
+                       showSound: { showingControls = true },
+                       showMac: nil,
+                       showGestures: { showingGestures = true },
                        missionControl: {},
                        refreshSpaces: {})
     }
@@ -248,6 +271,7 @@ struct ScreenLayoutHarness: View {
     private func record(_ input: ScreenInputParams) {
         switch input.action {
         case .click: inputs.append("click \(input.clickCount ?? 1)")
+        case .keyDown, .keyUp: inputs.append("\(input.action.rawValue) \(input.keyCode ?? 0)")
         case .scroll: inputs.append((input.dy ?? 0) < 0 ? "scroll down" : (input.dy ?? 0) > 0 ? "scroll up" : "scroll sideways")
         default: inputs.append(input.action.rawValue)
         }
@@ -266,10 +290,10 @@ struct ScreenLayoutHarness: View {
         }
     }
 
-    /// What the picture sent, and a way out of the tab while its bar is hidden (as a pairing link would take you).
+    /// What the picture sent, and a way out of the screen while its bars are hidden (as a pairing link would take you).
     private var readoutStrip: some View {
         HStack(spacing: 8) {
-            Button("Leave Screen Tab") { section = 2 }
+            Button("Leave Screen") { path = [] }
             Button("Mac Switches") { macSwitchesByItself() }
                 .accessibilityIdentifier("macSwitch")
             Button("Reset Options") {
@@ -294,6 +318,7 @@ struct ScreenLayoutHarness: View {
                 Text(smooth ? "smooth on" : "smooth off").accessibilityIdentifier("smooth")
                 Text("quality \(quality.rawValue)").accessibilityIdentifier("quality")
                 Text(scrollMode ? "scroll on" : "scroll off").accessibilityIdentifier("scroll")
+                Text(sharing ? "sharing on" : "sharing off").accessibilityIdentifier("sharing")
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     let rates = RenderCount.perSecond()
                     Text("renders tab \(rates["tab"] ?? 0) controls \(rates["controls"] ?? 0) menu \(rates["menu"] ?? 0)")
@@ -361,56 +386,6 @@ struct ScreenLayoutHarness: View {
         let shape = PointerShape(id: 1, image: arrow, size: size, hotSpot: CGPoint(x: 2, y: 2))
         feed.movePointer(to: CursorPositionMessage(displayID: 1, x: 0.42, y: 0.38, visible: true, shapeID: 1), shapes: [1: shape])
         return feed
-    }
-
-    /// A made-up Mac screen: wallpaper, a menu bar, a window and the Dock, over a faint grid so a zoom shows.
-    private static func makeImage(aspect: CGFloat) -> UIImage {
-        let size = CGSize(width: 1600, height: (1600 / aspect).rounded())
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: size, format: format).image { context in
-            let colors = [UIColor(red: 0.10, green: 0.16, blue: 0.36, alpha: 1).cgColor,
-                          UIColor(red: 0.42, green: 0.26, blue: 0.52, alpha: 1).cgColor] as CFArray
-            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
-                context.cgContext.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: size.width, y: size.height),
-                                                     options: [])
-            }
-            UIColor(white: 1, alpha: 0.06).setFill()
-            for x in stride(from: 0, to: size.width, by: 100) { context.fill(CGRect(x: x, y: 0, width: 2, height: size.height)) }
-            for y in stride(from: 0, to: size.height, by: 100) { context.fill(CGRect(x: 0, y: y, width: size.width, height: 2)) }
-            // The menu bar.
-            UIColor(white: 1, alpha: 0.16).setFill()
-            context.fill(CGRect(x: 0, y: 0, width: size.width, height: 34))
-            UIColor(white: 1, alpha: 0.85).setFill()
-            for (index, width) in [26.0, 70, 46, 46, 60].enumerated() {
-                context.fill(CGRect(x: 24 + Double(index) * 90, y: 12, width: width, height: 10))
-            }
-            // A window, as a terminal.
-            let window = CGRect(x: 220, y: 110, width: 900, height: min(560, size.height - 260))
-            UIColor(white: 0.12, alpha: 1).setFill()
-            UIBezierPath(roundedRect: window, cornerRadius: 18).fill()
-            for (index, color) in [UIColor.systemRed, .systemYellow, .systemGreen].enumerated() {
-                color.setFill()
-                UIBezierPath(ovalIn: CGRect(x: window.minX + 22 + CGFloat(index) * 30, y: window.minY + 17,
-                                            width: 18, height: 18)).fill()
-            }
-            UIColor(white: 0.75, alpha: 1).setFill()
-            for (row, width) in [620.0, 480, 700, 300, 560, 640, 420, 520, 380, 600].enumerated()
-            where 90 + Double(row) * 40 < window.height - 30 {
-                context.fill(CGRect(x: window.minX + 40, y: window.minY + 90 + Double(row) * 40, width: width, height: 14))
-            }
-            // The Dock.
-            let dock = CGRect(x: size.width / 2 - 360, y: size.height - 110, width: 720, height: 90)
-            UIColor(white: 1, alpha: 0.25).setFill()
-            UIBezierPath(roundedRect: dock, cornerRadius: 26).fill()
-            let icons: [UIColor] = [.systemBlue, .systemGray, .systemOrange, .systemGreen, .systemPurple, .systemTeal,
-                                    .systemPink, .systemIndigo, .systemYellow]
-            for (index, color) in icons.enumerated() {
-                color.setFill()
-                UIBezierPath(roundedRect: CGRect(x: dock.minX + 20 + CGFloat(index) * 77, y: dock.minY + 12, width: 66,
-                                                 height: 66), cornerRadius: 15).fill()
-            }
-        }
     }
 }
 /// The harness's busy screen (`-screenLayoutLive YES`): 60 times a second the numbers change, the picture is shown again

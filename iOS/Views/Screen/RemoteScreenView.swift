@@ -6,15 +6,13 @@ import UIKit
 /// - double-tap and drag, or double-tap and hold then drag: a drag with the Mac's mouse (a file, a window, a selection);
 /// - touch and hold (a ring fills under your finger) or tap with two fingers: a right-click;
 /// - pinch: zoom, in scroll mode too; two fingers move the zoomed picture, and so does a drag outside scroll mode;
-/// - drag in scroll mode: scrolls the Mac;
-/// - the thin bar along the right edge (unless `showsRail` is off): scrolls the Mac in any mode.
+/// - drag in scroll mode (Drag to Scroll, on unless turned off): scrolls the Mac, the content following the finger,
+///   zoomed in too; anywhere on the picture, its edges included.
 struct RemoteScreenView: View {
     var image: UIImage?
     var live: Bool
     var displayId: UInt32
     var scrollMode: Bool
-    /// The scroll bar along the right edge. Off in landscape: the whole picture takes taps, and Drag to Scroll scrolls.
-    var showsRail = true
     @Binding var zoomed: Bool
     /// The display's video and pointer: once a video frame has decoded, it shows in place of `image`.
     var video: VideoFeed? = nil
@@ -30,8 +28,6 @@ struct RemoteScreenView: View {
 
     /// How long a still finger takes to right-click; long enough that a slow tap is still a click.
     static let holdDuration = 0.7
-    /// The strip along the right edge where a vertical drag scrolls (a tap there is still a click).
-    static let railWidth: CGFloat = 30
 
     @State private var scale = 1.0
     @Environment(\.displayScale) private var displayScale
@@ -41,12 +37,9 @@ struct RemoteScreenView: View {
     @State private var holdProgress = 0.0
     /// The last click: a quick second one nearby is its double click.
     @State private var lastClick: (at: Date, point: CGPoint, count: Int)?
-    /// Where the scroll bar scrolls: the last place clicked (0...1 on the display).
+    /// Where VoiceOver's scroll actions scroll: the last place clicked or scrolled (0...1 on the display).
     @State private var anchor: CGPoint?
     @State private var pendingScroll = CGSize.zero
-    @State private var railScroll: CGFloat = 0
-    @State private var thumb: CGFloat = 0
-    @State private var railActive = false
     @State private var rightClicks = 0
     /// A double-tap and drag under way: where the finger is (the cue), where on the display the pointer went, and when a
     /// move last went to the Mac.
@@ -113,22 +106,16 @@ struct RemoteScreenView: View {
                 }
             }
             .overlay {
-                ScreenTouchSurface(scrollMode: scrollMode, zoomed: scale > 1.01, railWidth: showsRail ? Self.railWidth : 0,
-                                   holdDuration: Self.holdDuration, carries: live && pictureSize != nil) { event in
+                ScreenTouchSurface(scrollMode: scrollMode, zoomed: scale > 1.01, holdDuration: Self.holdDuration,
+                                   carries: live && pictureSize != nil) { event in
                     handle(event, container: container)
-                }
-            }
-            .overlay(alignment: .trailing) {
-                if showsRail, live, pictureSize != nil {
-                    ScrollRail(thumb: thumb, active: railActive, width: Self.railWidth)
-                        .allowsHitTesting(false)
                 }
             }
             .accessibilityElement()
             .accessibilityIdentifier("remoteScreen")
             .accessibilityLabel("Your Mac's screen")
-            .accessibilityHint(showsRail
-                ? "Tap to click. Touch and hold, or tap with two fingers, to right-click. Double-tap and drag, or double-tap and hold until the ring fills, to drag as with a mouse. Drag along the right edge to scroll."
+            .accessibilityHint(scrollMode
+                ? "Tap to click. Touch and hold, or tap with two fingers, to right-click. Double-tap and drag, or double-tap and hold until the ring fills, to drag as with a mouse. Drag to scroll."
                 : "Tap to click. Touch and hold, or tap with two fingers, to right-click. Double-tap and drag, or double-tap and hold until the ring fills, to drag as with a mouse. Turn on Drag to Scroll to scroll.")
             .accessibilityAddTraits(.allowsDirectInteraction)
             .accessibilityAction(named: "Scroll Up") { scrollMac(by: 300, container: container) }
@@ -149,8 +136,8 @@ struct RemoteScreenView: View {
             }
         }
         .clipped()
-        // The scroll bar runs along the right edge, where the system otherwise holds back a drag in case it's one
-        // of its own edge swipes (none starts there on an iPhone held upright).
+        // A scroll can start at the right edge, where the system otherwise holds back a drag in case it's one of its
+        // own edge swipes (none starts there on an iPhone held upright).
         .defersSystemGestures(on: .trailing)
         .onChange(of: scale) { _, new in zoomed = new > 1.01 }
         .sensoryFeedback(.impact(weight: .medium), trigger: rightClicks)
@@ -219,8 +206,6 @@ struct RemoteScreenView: View {
                 offset.height += delta.height
                 if phase == .ended { settle(container) }
             }
-        case .rail(let delta, let velocity, let phase):
-            rail(delta, velocity: velocity, phase: phase, container: container)
         }
     }
 
@@ -344,28 +329,6 @@ struct RemoteScreenView: View {
         onInput(ScreenInputParams(displayId: displayId, action: .scroll, x: target.x, y: target.y,
                                   dx: pendingScroll.width * 2 / scale, dy: pendingScroll.height * 2 / scale))
         pendingScroll = .zero
-    }
-
-    /// The scroll bar: the thumb follows the finger, the Mac scrolls the same way (down shows what's below), further
-    /// for a fast drag; let go and the thumb settles back.
-    private func rail(_ delta: CGFloat, velocity: CGFloat, phase: ScreenTouchSurface.Phase, container: CGSize) {
-        switch phase {
-        case .began:
-            railActive = true
-        case .changed:
-            break
-        case .ended:
-            railActive = false
-            railScroll = 0
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { thumb = 0 }
-            return
-        }
-        let travel = max(0, container.height / 2 - 60)
-        thumb = min(max(thumb + delta, -travel), travel)
-        railScroll += delta * (4 + min(abs(velocity) / 250, 14))
-        guard abs(railScroll) >= 4 else { return }
-        scrollMac(by: -railScroll, container: container)
-        railScroll = 0
     }
 
     /// Scrolls the Mac where you last clicked (or the middle of what's on screen); positive shows what's above.
@@ -518,36 +481,11 @@ private struct RippleMark: View {
     }
 }
 
-/// The thin scroll bar along the right edge. It drives scrolling rather than showing a position (the Mac doesn't
-/// say how long the page is): the thumb follows your finger and settles back to the middle.
-private struct ScrollRail: View {
-    var thumb: CGFloat
-    var active: Bool
-    var width: CGFloat
-
-    var body: some View {
-        ZStack {
-            Capsule()
-                .fill(.white.opacity(active ? 0.24 : 0.12))
-                .frame(width: 3)
-            Capsule()
-                .fill(.white.opacity(active ? 0.9 : 0.5))
-                .frame(width: active ? 6 : 4, height: 56)
-                .shadow(color: .black.opacity(0.4), radius: 2)
-                .offset(y: thumb)
-        }
-        .padding(.vertical, 28)
-        .frame(width: width)
-        .animation(.snappy(duration: 0.2), value: active)
-        .accessibilityHidden(true)
-    }
-}
-
 /// The touch layer over the Mac's screen. Everything is a UIKit gesture recognizer: recognizers see each finger land
 /// and lift as it happens, whatever the Spaces pager around them does with the view's own touch calls (it holds those
 /// back while it decides whether a touch is a swipe). One finger is timed by a recognizer that begins as it lands
-/// (lifted early it's a click, held still it's a right-click); others take the pinch, the two-finger tap, the drags
-/// and the scroll bar.
+/// (lifted early it's a click, held still it's a right-click); others take the pinch, the two-finger tap and the
+/// drags.
 private struct ScreenTouchSurface: UIViewRepresentable {
     enum Phase { case began, changed, ended }
 
@@ -561,8 +499,6 @@ private struct ScreenTouchSurface: UIViewRepresentable {
         case pinch(factor: CGFloat, center: CGPoint, moved: CGSize, phase: Phase)
         /// One finger: movement since the last event, and where it began.
         case drag(delta: CGSize, start: CGPoint, phase: Phase)
-        /// A vertical drag along the right edge.
-        case rail(delta: CGFloat, velocity: CGFloat, phase: Phase)
         /// A double tap's second touch, lifted without moving (however long it stayed down): the double click.
         case doubleTap(CGPoint)
         /// A double tap's second touch that moved, or rested for `pickUpDelay` (`pickedUp`): a drag with the Mac's mouse.
@@ -596,7 +532,6 @@ private struct ScreenTouchSurface: UIViewRepresentable {
 
     var scrollMode: Bool
     var zoomed: Bool
-    var railWidth: CGFloat
     var holdDuration: Double
     /// Whether a double tap's second touch drags (the picture is live); otherwise it's a touch like any other.
     var carries = false
@@ -638,13 +573,11 @@ private struct ScreenTouchSurface: UIViewRepresentable {
         /// is measured from here, never by the pan's own translation: a quick drag can reach the recognizers all at
         /// once, with no speed yet, and a pan's translation starts at zero when it begins, which would lose all of it.
         private var touchDown: CGPoint?
-        /// Where the dragging finger was at the last event (on the picture, and on the scroll bar).
+        /// Where the dragging finger was at the last event.
         private var dragLast = CGPoint.zero
-        private var railLast: CGFloat = 0
         private weak var pressRecognizer: UILongPressGestureRecognizer?
         private weak var pinchRecognizer: UIPinchGestureRecognizer?
         private weak var dragRecognizer: UIPanGestureRecognizer?
-        private weak var railRecognizer: UIPanGestureRecognizer?
         /// The last tap (a click): where, and when it lifted (system uptime), for a double tap's second touch.
         private var lastTap: (point: CGPoint, at: TimeInterval)?
         /// When the finger now down landed, by the touch's own time: a busy phone may handle it late, which mustn't
@@ -673,9 +606,7 @@ private struct ScreenTouchSurface: UIViewRepresentable {
             let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinch(_:)))
             let drag = UIPanGestureRecognizer(target: self, action: #selector(drag(_:)))
             drag.maximumNumberOfTouches = 1
-            let rail = UIPanGestureRecognizer(target: self, action: #selector(rail(_:)))
-            rail.maximumNumberOfTouches = 1
-            for recognizer in [press, twoFingerTap, pinch, drag, rail] as [UIGestureRecognizer] {
+            for recognizer in [press, twoFingerTap, pinch, drag] as [UIGestureRecognizer] {
                 recognizer.delegate = self
                 recognizer.delaysTouchesEnded = false
                 view.addGestureRecognizer(recognizer)
@@ -683,7 +614,6 @@ private struct ScreenTouchSurface: UIViewRepresentable {
             pressRecognizer = press
             pinchRecognizer = pinch
             dragRecognizer = drag
-            railRecognizer = rail
         }
 
         // MARK: One finger: click or right-click
@@ -967,30 +897,6 @@ private struct ScreenTouchSurface: UIViewRepresentable {
             }
         }
 
-        @objc func rail(_ recognizer: UIPanGestureRecognizer) {
-            guard let view = recognizer.view else { return }
-            let y = recognizer.location(in: view).y
-            let velocity = recognizer.velocity(in: view).y
-            switch recognizer.state {
-            case .began:
-                cancelPress()
-                // Everything since the finger landed.
-                let delta = y - (touchDown?.y ?? y)
-                railLast = y
-                surface.onEvent(.rail(delta: delta, velocity: velocity, phase: .began))
-            case .changed:
-                let delta = y - railLast
-                railLast = y
-                surface.onEvent(.rail(delta: delta, velocity: velocity, phase: .changed))
-            default:
-                // A quick drag can arrive almost whole with the lift: that movement scrolls too.
-                if recognizer.state == .ended, y != railLast {
-                    surface.onEvent(.rail(delta: y - railLast, velocity: velocity, phase: .changed))
-                }
-                surface.onEvent(.rail(delta: 0, velocity: 0, phase: .ended))
-            }
-        }
-
         // MARK: UIGestureRecognizerDelegate
 
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -1009,25 +915,18 @@ private struct ScreenTouchSurface: UIViewRepresentable {
                     touchDownTime = touch.timestamp
                 }
             }
-            // The scroll bar and the drags see only touches they could take, so the Spaces pager (which waits for
-            // them to turn a touch down) never waits on them for a swipe.
-            if recognizer === railRecognizer { return touch.location(in: view).x >= view.bounds.width - surface.railWidth }
+            // The drag sees only touches it could take, so the Spaces pager (which waits for it to turn a touch down)
+            // never waits on it for a swipe.
             if recognizer === dragRecognizer { return surface.scrollMode || surface.zoomed }
             return true
         }
 
         func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
-            // A double tap's second touch drags the Mac's mouse: no scroll, scroll bar or pan takes it.
-            if second != nil, recognizer === dragRecognizer || recognizer === railRecognizer { return false }
-            guard let pan = recognizer as? UIPanGestureRecognizer, let view = pan.view else { return true }
-            let location = pan.location(in: view)
-            let translation = pan.translation(in: view)
-            let start = touchDown ?? CGPoint(x: location.x - translation.x, y: location.y - translation.y)
-            let vertical = abs(location.y - start.y) > abs(location.x - start.x)
-            let onRail = start.x >= view.bounds.width - surface.railWidth && vertical
-            if pan === railRecognizer { return onRail }
-            // Outside scroll mode an unzoomed picture leaves sideways drags to the Spaces pager.
-            return !onRail && (surface.scrollMode || surface.zoomed)
+            // A double tap's second touch drags the Mac's mouse: no scroll or pan takes it.
+            if second != nil, recognizer === dragRecognizer { return false }
+            // Outside scroll mode an unzoomed picture leaves drags to the Spaces pager.
+            if recognizer === dragRecognizer { return surface.scrollMode || surface.zoomed }
+            return true
         }
 
         func gestureRecognizer(_ recognizer: UIGestureRecognizer,
@@ -1040,136 +939,13 @@ private struct ScreenTouchSurface: UIViewRepresentable {
 
         func gestureRecognizer(_ recognizer: UIGestureRecognizer,
                                shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-            // The Spaces pager's pan waits for the scroll bar and the drags to turn a touch down (they decide as it
-            // starts moving), so a vertical drag on the bar is never taken for a swipe; zoomed in, or in Drag to
-            // Scroll, the drag takes every one-finger drag, so the finger never pages. Zoomed in it waits for the
-            // pinch too: two fingers move the picture, never the pager. Only its pan: the pager's other recognizers
-            // (the one that holds back a touch while it decides) must not wait on ours.
-            guard recognizer === railRecognizer || recognizer === dragRecognizer
-                    || (recognizer === pinchRecognizer && surface.zoomed),
+            // The Spaces pager's pan waits for the drag to turn a touch down (it decides as it starts moving): zoomed
+            // in, or in Drag to Scroll, the drag takes every one-finger drag, so the finger never pages. Zoomed in it
+            // waits for the pinch too: two fingers move the picture, never the pager. Only its pan: the pager's other
+            // recognizers (the one that holds back a touch while it decides) must not wait on ours.
+            guard recognizer === dragRecognizer || (recognizer === pinchRecognizer && surface.zoomed),
                   let pager = other.view as? UIScrollView else { return false }
             return other === pager.panGestureRecognizer
-        }
-    }
-}
-
-/// Typing on the Mac: text, and its keys drawn as they are on a Mac keyboard. Hold a modifier (it lights up), then
-/// type a letter or press a key for a shortcut, such as ⌘ C.
-struct MacKeyboardSheet: View {
-    var displayId: UInt32
-    @Environment(HubStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
-    @State private var held: Set<String> = []
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    HStack {
-                        TextField(held.isEmpty ? "Type on the Mac" : "Letter for \(heldSymbols)", text: $text, axis: .vertical)
-                            .focused($focused)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .lineLimit(1...4)
-                            .padding(12)
-                            .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
-                        Button("Type", systemImage: "arrow.up.circle.fill") { typeText() }
-                            .labelStyle(.iconOnly)
-                            .font(.largeTitle)
-                            .disabled(text.isEmpty)
-                    }
-                    Text("Goes to whatever is focused on the Mac.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    // Row 1: esc, tab, delete.
-                    HStack(spacing: 8) {
-                        key(.escape)
-                        key(.tab)
-                        Spacer(minLength: 0)
-                        key(.delete)
-                    }
-                    // Row 2: modifiers, return.
-                    HStack(spacing: 8) {
-                        modifier(.shift, name: "shift")
-                        modifier(.control, name: "control")
-                        Spacer(minLength: 0)
-                        key(.returnKey)
-                    }
-                    // Row 3: option, command, space; arrows in the inverted T.
-                    HStack(alignment: .bottom, spacing: 8) {
-                        modifier(.option, name: "option")
-                        modifier(.command, name: "command")
-                        key(.space)
-                        Spacer(minLength: 0)
-                        VStack(spacing: 4) {
-                            KeyCapButton(key: .up, height: 30) { press(MacKey.up) }
-                            HStack(spacing: 4) {
-                                KeyCapButton(key: .left, height: 30) { press(MacKey.left) }
-                                KeyCapButton(key: .down, height: 30) { press(MacKey.down) }
-                                KeyCapButton(key: .right, height: 30) { press(MacKey.right) }
-                            }
-                        }
-                    }
-                }
-                .padding()
-            }
-            .navigationTitle("Mac Keyboard")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", systemImage: "checkmark") { dismiss() }
-                }
-            }
-            .onAppear { focused = true }
-        }
-    }
-
-    private var heldSymbols: String {
-        [("control", "⌃"), ("option", "⌥"), ("shift", "⇧"), ("cmd", "⌘")].filter { held.contains($0.0) }.map(\.1).joined()
-    }
-
-    private func key(_ key: MacKey) -> some View {
-        KeyCapButton(key: key) { press(key) }
-    }
-
-    private func modifier(_ key: MacKey, name: String) -> some View {
-        let wireName = name == "command" ? "cmd" : name
-        return KeyCapButton(key: key, isOn: held.contains(wireName)) {
-            if held.contains(wireName) { held.remove(wireName) } else { held.insert(wireName) }
-        }
-    }
-
-    private func typeText() {
-        let value = text
-        text = ""
-        let mods = Array(held)
-        Task {
-            await store.perform {
-                if mods.isEmpty {
-                    try await store.client.send(Method.screenInput, ScreenInputParams(displayId: displayId, action: .type, text: value))
-                } else if let first = value.first {
-                    // With modifiers held, a typed letter becomes a shortcut, e.g. ⌘ C.
-                    try await store.client.send(Method.screenInput, ScreenInputParams(displayId: displayId, action: .key,
-                                                                                      key: String(first), modifiers: mods))
-                }
-            }
-            held.removeAll()
-        }
-    }
-
-    private func press(_ key: MacKey) {
-        guard let name = key.macKey else { return }
-        let mods = Array(held)
-        Task {
-            await store.perform {
-                try await store.client.send(Method.screenInput, ScreenInputParams(displayId: displayId, action: .key, key: name,
-                                                                                  modifiers: mods))
-            }
-            held.removeAll()
         }
     }
 }

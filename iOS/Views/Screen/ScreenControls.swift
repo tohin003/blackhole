@@ -1,64 +1,82 @@
 import SwiftUI
 
-/// The Screen tab's controls, defined once for both arrangements so they can't drift apart: the navigation bar in
-/// portrait, and a glass column beside the picture in landscape. Each control has the same name, symbol, state and
-/// action in both, and the same name for VoiceOver.
+/// The screen's controls, defined once for both arrangements so they can't drift apart: two glass bars in portrait
+/// (the navigation bar on top, with the way back, the Mac switcher and Landscape; the bottom bar with Keys, Lock,
+/// the Spaces and Sound and More), and a glass column beside the picture in landscape. Each control has the same name,
+/// symbol, state and action in both, and the same name for VoiceOver.
 struct ScreenControls {
     enum Item: Hashable {
-        case orientation, liveScreen, privacy, keyboard, sound, scrollMode, options
+        case orientation, keys, lock, sound, more
     }
 
-    /// The Screen tab is laid on its side.
+    /// The screen is laid on its side.
     var landscape: Bool
     /// Whether the app turns when asked (an iPhone).
     var canRotate: Bool
     /// Whether the live screen is on.
     var sharing: Bool
-    /// Whether the Mac's privacy screen is up; nil when the hub has none.
-    var privacy: Bool?
+    /// Whether the lock blacks out the Mac's displays; nil when the hub has no lock.
+    var locked: Bool?
     /// The Mac's sound is playing on this phone.
     var soundPlaying: Bool
+    /// The Mac's own speakers are muted (its sound still plays here).
+    var macMuted = false
+    /// The keyboard and the row of Mac keys are up.
+    var keysUp: Bool
     @Binding var scrollMode: Bool
     var displays: [DisplayInfo]
     @Binding var displayId: UInt32
     @Binding var quality: ScreenClient.Quality
     /// Smooth: frames at an even pace, a little later.
     @Binding var smooth: Bool
+    /// The Spaces, for the bottom bar.
+    var spaces: SpacesBar
+    /// The stream's badge, at the trailing end of the navigation bar; nil until the picture streams.
+    var stats: StreamStatsView? = nil
     var rotate: () -> Void
     var toggleSharing: () -> Void
-    var setPrivacy: (Bool) -> Void
-    var showKeyboard: () -> Void
-    var showSoundAndBrightness: () -> Void
+    var setLocked: (Bool) -> Void
+    var toggleKeys: () -> Void
+    var showSound: () -> Void
+    /// The Mac's own sheet (power, clipboard, stay awake, permissions); nil where there's none (the layout harness).
+    var showMac: (() -> Void)?
+    var showGestures: () -> Void
     var missionControl: () -> Void
     var refreshSpaces: () -> Void
 
-    /// The privacy switch shows while the live screen is on, and while the Mac is still covered.
-    var showsPrivacy: Bool { privacy == true || (privacy != nil && sharing) }
-
-    /// The landscape column, top to bottom: the way back upright first, then the screen, input and sound.
+    /// The landscape column, top to bottom: the way back upright first, then input, the lock, sound and the rest.
     var columnItems: [Item] {
         var items: [Item] = canRotate ? [.orientation] : []
-        items.append(.liveScreen)
-        if showsPrivacy { items.append(.privacy) }
-        items += [.keyboard, .sound, .scrollMode, .options]
+        items.append(.keys)
+        if locked != nil { items.append(.lock) }
+        items += [.sound, .more]
         return items
     }
 
-    /// The navigation bar's controls in portrait. The stream's numbers sit in a line under it, where they fit whole.
+    /// Portrait: Landscape and the stream's badge in the navigation bar, the rest in the bottom bar.
     @ToolbarContentBuilder var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) { control(.sound) }
         if canRotate {
-            ToolbarItem(placement: .topBarLeading) { control(.orientation) }
+            ToolbarItem(placement: .topBarTrailing) { control(.orientation) }
         }
-        ToolbarItem(placement: .primaryAction) { control(.liveScreen) }
-        if showsPrivacy {
-            ToolbarItem(placement: .primaryAction) { control(.privacy).toggleStyle(.button) }
+        if let stats {
+            // The disc is its own colour: no glass capsule around it.
+            ToolbarItem(placement: .topBarTrailing) { stats }
+                .sharedBackgroundVisibility(.hidden)
         }
-        ToolbarItem(placement: .primaryAction) { control(.keyboard) }
-        ToolbarItem(placement: .primaryAction) { control(.options) }
+        ToolbarItemGroup(placement: .bottomBar) {
+            control(.keys).toggleStyle(.button)
+            if locked != nil { control(.lock).toggleStyle(.button) }
+        }
+        ToolbarSpacer(.flexible, placement: .bottomBar)
+        ToolbarItem(placement: .bottomBar) { spaces.inToolbar() }
+        ToolbarSpacer(.flexible, placement: .bottomBar)
+        ToolbarItemGroup(placement: .bottomBar) {
+            control(.sound)
+            control(.more)
+        }
     }
 
-    /// One control, unstyled: the toolbar and the column each dress it their own way.
+    /// One control, unstyled: the bars and the column each dress it their own way.
     @ViewBuilder func control(_ item: Item) -> some View {
         let _ = RenderCount.tick("controls")
         switch item {
@@ -66,48 +84,58 @@ struct ScreenControls {
             Button(landscape ? "Portrait" : "Landscape",
                    systemImage: landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate", action: rotate)
                 .accessibilityHint(landscape ? "Stands the app upright again."
-                                             : "Turns the app on its side, so your Mac's screen fills it.")
-        case .liveScreen:
-            Button(sharing ? "Turn Off Live Screen" : "Turn On Live Screen",
-                   systemImage: sharing ? "video.fill" : "video.slash", action: toggleSharing)
-                .tint(sharing ? .red : nil)
-        case .privacy:
-            Toggle("Privacy Screen", systemImage: "lock.display",
-                   isOn: Binding(get: { privacy == true }, set: { on in setPrivacy(on) }))
-                .accessibilityHint("Covers your Mac's screen with a message while you control it from here. At the Mac, Touch ID or your password takes it down.")
-        case .keyboard:
-            Button("Keyboard", systemImage: "keyboard", action: showKeyboard)
+                                             : "Turns the app on its side, so the Mac's screen fills it.")
+        case .keys:
+            Toggle("Keys", systemImage: "keyboard", isOn: Binding(get: { keysUp }, set: { _ in toggleKeys() }))
+                .accessibilityHint("The keyboard, with a row of Mac keys: esc, tab, ⌘ ⌥ ⌃ ⇧, arrows, function keys and shortcuts.")
+        case .lock:
+            Toggle("Lock", systemImage: locked == true ? "lock.fill" : "lock.open",
+                   isOn: Binding(get: { locked == true }, set: { on in setLocked(on) }))
+                .accessibilityHint("Blacks out the Mac's displays while you drive it from here. At the Mac, Touch ID or the password lifts it.")
         case .sound:
-            Button("Sound and Brightness", systemImage: soundPlaying ? "speaker.wave.2.fill" : "speaker.wave.2",
-                   action: showSoundAndBrightness)
-                .accessibilityValue(soundPlaying ? "The Mac's sound is playing here" : "")
-        case .scrollMode:
-            Toggle("Drag to Scroll", systemImage: "scroll", isOn: $scrollMode)
-                .accessibilityHint("Dragging on the picture scrolls your Mac.")
-        case .options:
-            Menu("Screen Options", systemImage: "slider.horizontal.3") { options }
+            // The Mac's own speakers muted: the sound is only on this iPhone.
+            Button("Sound", systemImage: macMuted ? "iphone.radiowaves.left.and.right"
+                                                  : soundPlaying ? "speaker.wave.2.fill" : "speaker.wave.2",
+                   action: showSound)
+            .accessibilityValue([soundPlaying ? "The Mac's sound is playing here" : nil, macMuted ? "Mac muted" : nil]
+                .compactMap { $0 }.joined(separator: ", "))
+            .accessibilityHint("The Mac's sound on this iPhone, and the Mac's own speakers.")
+        case .more:
+            Menu("More", systemImage: "ellipsis") { options }
         }
     }
 
     @ViewBuilder private var options: some View {
         let _ = RenderCount.tick("menu")
-        if displays.count > 1 {
-            Picker("Display", selection: $displayId) {
-                ForEach(displays) { display in
-                    Label(display.name, systemImage: display.isMain ? "display" : "display.2").tag(display.id)
+        Section {
+            Toggle("Drag to Scroll", systemImage: "scroll", isOn: $scrollMode)
+            Button("How to Control", systemImage: "hand.tap", action: showGestures)
+        }
+        Section {
+            if displays.count > 1 {
+                Picker("Display", selection: $displayId) {
+                    ForEach(displays) { display in
+                        Label(display.name, systemImage: display.isMain ? "display" : "display.2").tag(display.id)
+                    }
                 }
             }
+            Picker("Quality", selection: $quality) {
+                ForEach(ScreenClient.Quality.allCases) { quality in Text(quality.title).tag(quality) }
+            }
+            Toggle(isOn: $smooth) {
+                Text("Smooth Motion")
+                Text("Evens out stutter, a refresh later.")
+            }
+            Button("Mission Control", systemImage: "rectangle.3.group", action: missionControl)
+            Button("Refresh Spaces", systemImage: "arrow.clockwise", action: refreshSpaces)
         }
-        Picker("Quality", selection: $quality) {
-            ForEach(ScreenClient.Quality.allCases) { quality in Text(quality.title).tag(quality) }
+        Section {
+            Button(sharing ? "Turn Off Live Screen" : "Turn On Live Screen",
+                   systemImage: sharing ? "video.slash" : "video", action: toggleSharing)
+            if let showMac {
+                Button("Mac Controls", systemImage: "slider.horizontal.3", action: showMac)
+            }
         }
-        Toggle(isOn: $smooth) {
-            Text("Smooth Motion")
-            Text("Evens out stutter, a refresh later.")
-        }
-        Toggle("Drag to Scroll", systemImage: "scroll", isOn: $scrollMode)
-        Button("Mission Control", systemImage: "rectangle.3.group", action: missionControl)
-        Button("Refresh Spaces", systemImage: "arrow.clockwise", action: refreshSpaces)
     }
 }
 

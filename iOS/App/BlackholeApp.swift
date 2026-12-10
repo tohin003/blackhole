@@ -3,7 +3,7 @@ import SwiftUI
 @main
 struct BlackholeApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var store = HubStore()
+    @State private var fleet = Fleet(demo: DemoHub.isOn)
 
     var body: some Scene {
         WindowGroup {
@@ -12,6 +12,8 @@ struct BlackholeApp: App {
                 ScreenGestureHarness()
             } else if UserDefaults.standard.bool(forKey: "screenLayoutTest") {
                 ScreenLayoutHarness()
+            } else if UserDefaults.standard.bool(forKey: "logicChecks") {
+                LogicChecksView()
             } else {
                 root
             }
@@ -23,12 +25,12 @@ struct BlackholeApp: App {
 
     private var root: some View {
         RootView()
-            .environment(store)
+            .environment(fleet)
     }
 }
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
-    /// Upright, except while the Screen tab is laid on its side (`OrientationLock`).
+    /// Upright, except while a Mac's screen is laid on its side (`OrientationLock`).
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         OrientationLock.shared.supported

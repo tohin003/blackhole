@@ -21,3 +21,30 @@ struct StreamStats: Equatable {
     /// (`ScreenStreamInfo`); nil while it runs at full rate.
     var frameRateLimit: Int?
 }
+
+/// How the link to the Mac is, for the badge's colour: the worse of the round trip (good under 50 ms, fair to 120 ms,
+/// poor above) and the picture's delay when known (good under 100 ms, fair to 200 ms, poor above).
+enum LinkLevel: Int, Comparable {
+    case good, fair, poor
+
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+
+    /// nil when neither is known. A level gets worse as soon as a number crosses its boundary, but better only once
+    /// the number is clear of it by a margin (5 ms of round trip, 10 ms of delay), so a reading that sits on a
+    /// boundary doesn't flick the colour back and forth each second.
+    static func of(roundTripMs: Double?, delayMs: Double?, previous: LinkLevel?) -> LinkLevel? {
+        let levels = [
+            roundTripMs.map { level($0, fairFrom: 50, poorAbove: 120, margin: 5, previous: previous) },
+            delayMs.map { level($0, fairFrom: 100, poorAbove: 200, margin: 10, previous: previous) },
+        ].compactMap { $0 }
+        return levels.max()
+    }
+
+    private static func level(_ ms: Double, fairFrom: Double, poorAbove: Double, margin: Double,
+                              previous: LinkLevel?) -> LinkLevel {
+        func plain(_ ms: Double) -> LinkLevel { ms < fairFrom ? .good : ms <= poorAbove ? .fair : .poor }
+        let now = plain(ms)
+        guard let previous, now < previous else { return now }
+        return min(previous, plain(ms + margin))
+    }
+}

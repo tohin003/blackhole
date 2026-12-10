@@ -6,7 +6,8 @@ import SwiftUI
 struct ScreenGestureHarness: View {
     @State private var inputs: [String] = []
     @State private var zoomed = false
-    @State private var scrollMode = false
+    /// Drag to Scroll, on as in the app.
+    @State private var scrollMode = true
     @State private var page: Int? = 0
     /// Where on the display the last click went, and the last drag (from where to where).
     @State private var lastClickPoint = "none"
@@ -91,7 +92,9 @@ struct ScreenGestureHarness: View {
     private static func describe(_ input: ScreenInputParams) -> String {
         switch input.action {
         case .click: "click \(input.clickCount ?? 1)"
-        case .scroll: (input.dy ?? 0) < 0 ? "scroll down" : (input.dy ?? 0) > 0 ? "scroll up" : "scroll sideways"
+        // By the larger part: a finger going sideways drifts up or down a little too.
+        case .scroll: abs(input.dx ?? 0) > abs(input.dy ?? 0) ? "scroll sideways"
+            : (input.dy ?? 0) < 0 ? "scroll down" : "scroll up"
         default: input.action.rawValue
         }
     }
