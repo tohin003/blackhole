@@ -163,7 +163,7 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         let scale = Self.pixelScale(display)
         let sizes = CaptureGeometry(output: CGSize(width: size.width, height: size.height),
                                       display: CGSize(width: Double(display.width) * scale, height: Double(display.height) * scale))
-        let bitrate = params.bitrate.map { max($0, VideoPacing.lowestBitrate) }
+        let bitrate = params.bitrate.map(VideoPacing.allowed)
             ?? VideoPacing.defaultBitrate(width: size.width, height: size.height, fps: fps)
         var attempts: [(codec: VideoFrameMessage.Codec, chroma444: Bool)] = []
         if params.codec == "hevc" {

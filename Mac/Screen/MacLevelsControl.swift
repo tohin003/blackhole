@@ -38,7 +38,11 @@ enum OutputVolume {
     }
 
     static var muted: Bool? {
-        read(kAudioDevicePropertyMute, as: UInt32.self).map { $0 != 0 }
+        muted(of: device)
+    }
+
+    static func muted(of device: AudioObjectID?) -> Bool? {
+        read(kAudioDevicePropertyMute, as: UInt32.self, of: device).map { $0 != 0 }
     }
 
     static func set(_ volume: Double) throws {
@@ -46,8 +50,34 @@ enum OutputVolume {
                   missing: "This sound output's volume can't be changed.")
     }
 
-    static func setMuted(_ muted: Bool) throws {
-        try write(kAudioDevicePropertyMute, UInt32(muted ? 1 : 0), missing: "This sound output can't be muted.")
+    static func setMuted(_ muted: Bool, device: AudioObjectID? = OutputVolume.device) throws {
+        try write(kAudioDevicePropertyMute, UInt32(muted ? 1 : 0), missing: "This sound output can't be muted.", to: device)
+    }
+
+    /// The device's UID (AudioHardwareBase.h: persistent across boots).
+    static func uid(of device: AudioObjectID) -> String? {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var uid: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &uid) == noErr, let uid else { return nil }
+        return uid.takeRetainedValue() as String
+    }
+
+    /// The device with this UID, if it is there (AudioHardware.h's `kAudioHardwarePropertyTranslateUIDToDevice`).
+    static func outputDevice(uid: String) -> AudioObjectID? {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var qualifier = uid as CFString
+        var device = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        let status = withUnsafeMutablePointer(to: &qualifier) { pointer in
+            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
+                                       UInt32(MemoryLayout<CFString>.size), pointer, &size, &device)
+        }
+        return status == noErr && device != kAudioObjectUnknown ? device : nil
     }
 
     static func property(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
@@ -55,7 +85,8 @@ enum OutputVolume {
                                    mElement: kAudioObjectPropertyElementMain)
     }
 
-    private static func read<T: Numeric & BitwiseCopyable>(_ selector: AudioObjectPropertySelector, as type: T.Type) -> T? {
+    private static func read<T: Numeric & BitwiseCopyable>(_ selector: AudioObjectPropertySelector, as type: T.Type,
+                                                            of device: AudioObjectID? = OutputVolume.device) -> T? {
         guard let device else { return nil }
         var address = property(selector)
         guard AudioObjectHasProperty(device, &address) else { return nil }
@@ -64,7 +95,8 @@ enum OutputVolume {
         return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr ? value : nil
     }
 
-    private static func write<T: BitwiseCopyable>(_ selector: AudioObjectPropertySelector, _ value: T, missing: String) throws {
+    private static func write<T: BitwiseCopyable>(_ selector: AudioObjectPropertySelector, _ value: T, missing: String,
+                                                  to device: AudioObjectID? = OutputVolume.device) throws {
         guard let device else { throw WireError(code: "unsupported", message: "The Mac has no sound output.") }
         var address = property(selector)
         var settable = DarwinBoolean(false)
@@ -75,6 +107,24 @@ enum OutputVolume {
         var value = value
         let status = AudioObjectSetPropertyData(device, &address, 0, nil, UInt32(MemoryLayout<T>.size), &value)
         guard status == noErr else { throw WireError.failed("macOS didn't change the sound output (\(status)).") }
+    }
+}
+
+/// The Mac's own outputs, for the lid-closed mute (`LidMute`).
+struct SystemSoundOutputs: SoundOutputs {
+    var current: String? {
+        OutputVolume.device.flatMap(OutputVolume.uid(of:))
+    }
+
+    func muted(_ device: String) -> Bool? {
+        OutputVolume.outputDevice(uid: device).flatMap(OutputVolume.muted(of:))
+    }
+
+    func setMuted(_ muted: Bool, device: String) throws {
+        guard let id = OutputVolume.outputDevice(uid: device) else {
+            throw WireError(code: "unsupported", message: "That sound output is gone.")
+        }
+        try OutputVolume.setMuted(muted, device: id)
     }
 }
 

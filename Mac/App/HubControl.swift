@@ -6,7 +6,7 @@ extension Hub {
 
     /// Decides a connection's `hello` (`ConnectPolicy`); throws `unauthorized` when it stays out.
     func admit(_ hello: HelloParams, from client: ClientConnection) async throws {
-        let origin = ConnectPolicy.origin(of: client.remote, allowLAN: config.listenOnLAN)
+        let origin = ConnectPolicy.origin(of: client.remote, via: client.local, allowLAN: config.listenOnLAN)
         let tokenMatches = hello.token.map { HubServer.constantTimeEquals($0, token) } ?? false
         var peer: TailnetIdentity?
         if origin == .tailnet, !tokenMatches { peer = await tailnet.identity(of: client.remote) }
@@ -48,7 +48,7 @@ extension Hub {
             sleepAsked = stayAwake.disableSleep
             setSleepDisabled(stayAwake.disableSleep)
         }
-        muteForLid(stayAwake.muteOutput)
+        lidMute.update(mute: stayAwake.muteOutput, outputs: SystemSoundOutputs())
         broadcastHubIfMoved()
     }
 
@@ -70,39 +70,11 @@ extension Hub {
         }
     }
 
-    /// Mutes the output while the lid is closed and the Mac stays awake, and puts it back as it was. A marker file
-    /// remembers that the hub muted it, so a hub that crashed unmutes when it starts again.
-    private func muteForLid(_ mute: Bool) {
-        let marked = FileManager.default.fileExists(atPath: HubPaths.lidMuted)
-        if !mute { lidMuteHandedOver = false }
-        if mute, !marked, !lidMuteHandedOver {
-            // Already muted (or no output): left as it is, and as it is when the lid opens.
-            guard OutputVolume.muted == false else { return }
-            do {
-                FileManager.default.createFile(atPath: HubPaths.lidMuted, contents: Data())
-                try OutputVolume.setMuted(true)
-                Log.info("stay awake: the lid is closed, so the speakers are muted")
-            } catch {
-                try? FileManager.default.removeItem(atPath: HubPaths.lidMuted)
-                Log.warn("stay awake: couldn't mute the speakers: \((error as? WireError)?.message ?? error.localizedDescription)")
-            }
-        } else if !mute, marked {
-            try? FileManager.default.removeItem(atPath: HubPaths.lidMuted)
-            do {
-                try OutputVolume.setMuted(false)
-                Log.info("stay awake: the speakers are back as they were")
-            } catch {
-                Log.warn("stay awake: couldn't unmute the speakers: \((error as? WireError)?.message ?? error.localizedDescription)")
-            }
-        }
-    }
-
     /// A phone set the mute (`mac.levels`) while the closed lid keeps it muted: the hub leaves the mute to them, and
     /// doesn't undo it when the lid opens.
     func muteSetByPhone() {
         guard stayAwake.muteOutput else { return }
-        lidMuteHandedOver = true
-        try? FileManager.default.removeItem(atPath: HubPaths.lidMuted)
+        lidMute.handOver()
     }
 
     /// `mac.power` sleep: stay-awake lets go first (pmset can't put a Mac to sleep while sleep is switched off),
@@ -119,9 +91,9 @@ extension Hub {
 
     // MARK: Quitting
 
-    /// Quitting, or being told to stop (launchd's SIGTERM when the hub is restarted): the displays, normal sleep and
-    /// the speakers come back first. The lock stays on in the config, so the next hub locks again. A crash or a
-    /// SIGKILL can't do this: the next hub does it when it starts.
+    /// Quitting, or being told to stop (launchd's SIGTERM when the hub is restarted): every key and button a phone holds
+    /// comes up, and the displays, normal sleep and the speakers come back first. The lock stays on in the config, so
+    /// the next hub locks again. A crash or a SIGKILL can't do this: the next hub does it when it starts.
     func watchForQuit() {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
                                                queue: .main) { [weak self] _ in
@@ -142,11 +114,12 @@ extension Hub {
     }
 
     private func letGo() {
+        MacInput.mac.letGo()
         curtain.hide()
         if power.lidClosed != nil, sleepApplied == true || MacPower.sleepDisabled == true {
             let ok = MacPower.setSleepDisabledNow(false)
             Log.info(ok ? "stay awake: normal sleep is back as the hub stops" : "stay awake: couldn't give normal sleep back")
         }
-        muteForLid(false)
+        lidMute.update(mute: false, outputs: SystemSoundOutputs())
     }
 }

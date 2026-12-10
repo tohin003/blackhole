@@ -22,7 +22,7 @@ The phone opens WebSocket connections to the Mac, each starting with `hello`. `H
 
 Any other value is treated as `control`. Every channel passes the same check at `hello`.
 
-The Mac listens on `127.0.0.1` and on its own Tailscale IPv4 address, and on its private LAN addresses only when `listenOnLAN` is true in `~/.blackhole/config.json` (off by default). It drops a connection from any other address before it speaks.
+The Mac listens on `127.0.0.1` and on its own Tailscale IPv4 address, and on its private LAN addresses only when `listenOnLAN` is true in `~/.blackhole/config.json` (off by default). It drops a connection from any other address before it speaks. A connection's address counts only on the listener it belongs to: a tailnet address only on the Tailscale address, a LAN address only on a LAN address, loopback only on `127.0.0.1`.
 
 ## Frames
 
@@ -43,13 +43,13 @@ An error is `{code, message}`. Codes used by the Mac:
 | `screen_off` | The live screen is switched off in Blackhole. |
 | `no_udp` | The Mac speaks another version of the UDP transport. |
 
-Before its `hello` succeeds, a connection can send exactly one `hello` and nothing else, and at most 16 KiB (`ClientConnection.helloLimit`). Any other request gets `unauthorized` and the Mac closes the connection. After it, a message may be up to 1 MiB (`HubServer.maximumMessageSize`).
+Before its `hello` succeeds, a connection can send exactly one `hello` and nothing else, and at most 16 KiB (`ClientConnection.helloLimit`): the Mac reads it piece by piece and closes the connection as soon as it passes that. Any other request gets `unauthorized` and the Mac closes the connection. At most 32 connections may wait for their `hello` at once, 8 from one address; the Mac closes the others at once. After it, a message may be up to 1 MiB (`HubServer.maximumMessageSize`).
 
 ## Who may connect
 
 Decided at `hello`, for every channel, by `ConnectPolicy.decide` in `Mac/Server/TailnetGuard.swift`. The inputs are where the connection came from, whether `HelloParams.token` matches this Mac's pairing token (a constant-time comparison), the Mac's "Link Automatically" setting, and what Tailscale says about the device (`tailscale whois --json`).
 
-1. A connection from an address that is not this Mac, the tailnet (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) or, when `listenOnLAN` is on, a private LAN address, is refused.
+1. A connection from an address that is not this Mac, the tailnet (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) or, when `listenOnLAN` is on, a private LAN address, is refused, and so is one whose address doesn't belong to the listener it came in on (`ConnectPolicy.origin`).
 2. A matching token is accepted from loopback, the tailnet or the LAN.
 3. Without a matching token, only a tailnet connection can be accepted, and only when Tailscale answers with a node that:
    - belongs to the same Tailscale user as this Mac,
@@ -57,7 +57,7 @@ Decided at `hello`, for every channel, by `ConnectPolicy.decide` in `Mac/Server/
    - reports its OS as `iOS` (compared case-insensitively; this covers iPhone and iPad),
 
    and either the "Link Automatically" setting is on (the default), or the node's stable id is among the devices this Mac linked before.
-4. If Tailscale cannot answer, the connection is refused. A loopback or LAN connection without a token is always refused.
+4. If Tailscale cannot answer, the connection is refused. A loopback or LAN connection without a token is always refused. What Tailscale said about a device is kept for a while, but forgotten as soon as Tailscale stops answering about this Mac or this Mac's account or tailnet address changes.
 
 `HelloParams.platform` ("iOS") is informational. The Mac decides by what Tailscale says the OS is, not by this field.
 
@@ -71,7 +71,7 @@ The `Authorization` header from older phones is no longer read.
 
 Result, `HelloResult`: `{hub: HubInfo}`.
 
-On the control channel, if `appExpires` is later than the date the Mac has recorded, the Mac keeps the later one (another Mac may have renewed the app).
+On the control channel, `appExpires` fills in the date the Mac has recorded when it has none, and replaces it when it is earlier. A later date is ignored: any phone that gets in may report one, and it must never put off renewing the phone this Mac installs on. A date more than 366 days ahead is ignored.
 
 ## `HubInfo`
 
@@ -108,7 +108,7 @@ The Mac pushes the `hub` event to every control connection when something a phon
 | `ping` | none | `OKResult` | |
 | `mac.clock` | none | `{hostTime}` | Microseconds on the Mac's host clock, the clock capture times use. |
 | `mac.status` | none | `HubInfo` | |
-| `mac.levels` | `MacLevelsParams?` | `MacLevels` | `displayId?`, `volume?`, `muted?`, `brightness?` (0 to 1). With no parameters or nothing to set, it only reads. A phone setting `muted` takes over from the lid-closed mute. |
+| `mac.levels` | `MacLevelsParams?` | `MacLevels` | `displayId?`, `volume?`, `muted?`, `brightness?` (0 to 1). With no parameters or nothing to set, it only reads. A phone setting `muted` takes over from the lid-closed mute. That mute, when the lid closes, mutes the output playing then (not one that becomes the default later), and when the lid opens unmutes only that output. |
 | `mac.stayAwake` | `{enabled}` | `HubInfo` | The "stay awake with the lid closed" setting. |
 | `mac.power` | `{action}` | `OKResult` | `displaySleep`, `displayWake`, `sleep`, `restart`, `shutDown`. For `sleep` the answer goes before the Mac sleeps. `restart` and `shutDown` ask the login window and need the Mac's Automation prompt allowed. |
 | `mac.clipboard.get` | none | `{text?}` | The Mac's clipboard as plain text; `text` is missing when it holds none. |
@@ -118,7 +118,7 @@ The Mac pushes the `hub` event to every control connection when something a phon
 | `mac.permission` | `{kind}` | `OKResult` | `kind` is `screen` or `accessibility`: shows macOS's request or opens the right pane on the Mac. |
 | `tailnet.peers` | none | `[TailnetPeer]` | The other Macs on the tailnet that are signed in as the same person: `name`, `dnsName?`, `ip` (IPv4), `online`. Tagged devices and devices that are not macOS are left out. Sorted by name. |
 | `screen.sharing` | `{enabled}` | `HubInfo` | Live screen on or off. Off: nothing is captured and watching is refused. |
-| `screen.privacy` | `{enabled}` | `HubInfo` | The lock. Works whether or not anyone is watching. It stays on through a restart of the app. |
+| `screen.privacy` | `{enabled}` | `HubInfo` | The lock. Works whether or not anyone is watching. It stays on through a restart of the app; if it can't go up when the app starts (Accessibility not yet allowed), it stays on in the config and goes up as soon as it can. |
 | `screen.displays` | none | `[DisplayInfo]` | Each display and its Spaces. |
 | `screen.space` | `ScreenSpaceParams` | `[DisplayInfo]` | `targetIndex`, or `step` (-1, +1), or `missionControl`. Needs Accessibility. The answer goes once the Mac has arrived. |
 | `screen.start` | `ScreenStartParams` | `OKResult` | Screen channel. Starts the picture. Needs Screen Recording. `codec` is `hevc`, `h264` or `jpeg`; the Mac falls back in that order. |
@@ -136,7 +136,7 @@ The Mac pushes the `hub` event to every control connection when something a phon
 - Positions (`x`, `y`, `toX`, `toY`) are fractions of the display, 0 to 1 from its top-left corner. `displayId` says which display. Scroll amounts `dx`, `dy` are in points.
 - `click` with `clickCount` 2 or 3 is the second or third click of a run.
 - `dragStart`, `dragMove`, `dragEnd` are a live drag. Any other input while one is under way ends it first.
-- `type` types `text`. `key` presses one named key (`return`, `escape`, `tab`, `delete`, `space`, the arrows, letters and digits) with `modifiers` (`cmd`, `shift`, `option`, `control`, `fn`).
+- `type` types `text`, at most 1000 characters (Unicode scalars, `MacInput.longestText`); longer text is answered `bad_request`. `key` presses one named key (`return`, `escape`, `tab`, `delete`, `space`, the arrows, letters and digits) with `modifiers` (`cmd`, `shift`, `option`, `control`, `fn`).
 - `keyDown`, `keyUp` (with `keyCode`, a macOS virtual key code, and `isRepeat?`) and `systemKey` (with `systemKey`: `brightnessUp`, `brightnessDown`, `keyboardBrightnessUp`, `keyboardBrightnessDown`, `missionControl`, `launchpad`, `playPause`, `next`, `previous`, `mute`, `volumeUp`, `volumeDown`, `eject`) are one key going down, coming up, or one press of a media or system key. `next` and `previous` are the fast-forward and rewind keys; `missionControl` and `launchpad` open Mission Control and the Apps view.
 - The Mac answers `OKResult` once the input is queued, not once it is posted. Input from one connection is posted in exactly the order it arrived, whatever its kind. A missing Accessibility permission, an unknown key name, an unknown `systemKey` and a missing `keyCode` are still answered as errors at once.
 
@@ -145,7 +145,9 @@ Modifier keys are keys too (command 55 and 54, shift 56 and 60, option 58 and 61
 - A connection's held modifiers go on its other keys, clicks, drags and scrolls. `type` text is always typed plain, whatever is held: for a shortcut send `keyDown`/`keyUp`, or `key` with `modifiers`.
 - A second `keyDown` for a key the connection already holds is a repeat. `isRepeat` for a key it does not hold does nothing, and so does a `keyUp` for one.
 - A key is down on the Mac while any connection holds it: it goes down once and comes up once.
-- When the connection closes, every key it holds comes up. After reconnecting, the phone sends `keyDown` again for anything still held.
+- When the connection closes, its input not yet posted is dropped, and every key it holds and every button it has down come up. After reconnecting, the phone sends `keyDown` again for anything still held.
+- While a connection holds keys, the Mac sends it a WebSocket ping about once a second, and closes it once nothing at all (a message, a ping or a pong) came from it for 4 seconds: a phone that went quiet holding a key lets go of it within seconds. A client must answer pings (`URLSessionWebSocketTask` does by itself).
+- When the Mac app quits, every key and button a phone holds comes up first.
 - Keys do not end a live drag (option pressed during a drag belongs to it). Caps lock is held, not latched.
 
 ## Binary messages

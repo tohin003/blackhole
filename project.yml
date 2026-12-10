@@ -136,7 +136,11 @@ targets:
       - path: Mac/Support/RenewalState.swift
       - path: Mac/Support/Shell.swift
       - path: Mac/Support/StayAwakePolicy.swift
+      - path: Mac/Support/LidMute.swift
+      - path: Mac/Support/Retry.swift
       - path: Mac/Server/TailnetGuard.swift
+      - path: Mac/Server/HubServer.swift
+      - path: Mac/Server/ClientConnection.swift
     dependencies:
       - framework: Vendor/Opus/Opus.xcframework
         embed: false

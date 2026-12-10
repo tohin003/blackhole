@@ -1,7 +1,8 @@
 import Foundation
 
 /// Knows this Mac's tailnet address, name and owner, and asks Tailscale who a tailnet device is (`tailscale whois`),
-/// for `ConnectPolicy`.
+/// for `ConnectPolicy`. What Tailscale said about a device holds only while Tailscale still says the same about this
+/// Mac: when it stops answering, or this Mac's account or tailnet address changes, every answer kept is forgotten.
 @MainActor
 final class TailnetGuard {
     private(set) var ipv4: String?
@@ -11,25 +12,35 @@ final class TailnetGuard {
     private(set) var ownerID: Int64?
     private var identities: [String: (identity: TailnetIdentity?, checked: Date)] = [:]
     private var lookups: [String: Task<TailnetIdentity?, Never>] = [:]
+    /// Moves on whenever the kept answers are forgotten, so a lookup that started before can't keep its answer.
+    private var generation = 0
     var allowLAN = false
+    /// Runs Tailscale's CLI with these arguments and a timeout; nil when this Mac has none. The tests pass a fake.
+    private let tailscale: (_ arguments: [String], _ timeout: TimeInterval) async -> ProcessResult?
 
-    private var cli: String? {
-        if let path = Shell.which("tailscale") { return path }
+    init(tailscale: @escaping (_ arguments: [String], _ timeout: TimeInterval) async -> ProcessResult? = TailnetGuard.run) {
+        self.tailscale = tailscale
+    }
+
+    nonisolated static func run(_ arguments: [String], timeout: TimeInterval) async -> ProcessResult? {
         let app = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-        return FileManager.default.isExecutableFile(atPath: app) ? app : nil
+        guard let cli = Shell.which("tailscale") ?? (FileManager.default.isExecutableFile(atPath: app) ? app : nil)
+        else { return nil }
+        return await Shell.run(cli, arguments, timeout: timeout)
     }
 
     /// Reads `tailscale status --json`. Returns true when the tailnet address changed.
     @discardableResult
     func refresh() async -> Bool {
-        guard let cli else { return false }
-        let result = await Shell.run(cli, ["status", "--json"], timeout: 8)
-        guard result.ok,
+        guard let result = await tailscale(["status", "--json"], 8), result.ok,
               let object = try? JSONSerialization.jsonObject(with: result.stdout) as? [String: Any],
               let me = object["Self"] as? [String: Any] else {
+            // Tailscale can't say who this Mac is now (stopped, or not signed in): nothing it said before holds.
             let changed = ipv4 != nil
             ipv4 = nil
             ipv6 = nil
+            ownerID = nil
+            forgetIdentities()
             return changed
         }
         let ips = (me["TailscaleIPs"] as? [String]) ?? []
@@ -38,11 +49,19 @@ final class TailnetGuard {
         var name = me["DNSName"] as? String
         if name?.hasSuffix(".") == true { name?.removeLast() }
         dnsName = name
-        ownerID = (me["UserID"] as? NSNumber)?.int64Value
+        let owner = (me["UserID"] as? NSNumber)?.int64Value
         let changed = newV4 != ipv4 || newV6 != ipv6
+        if changed || owner != ownerID { forgetIdentities() }
+        ownerID = owner
         ipv4 = newV4
         ipv6 = newV6
         return changed
+    }
+
+    private func forgetIdentities() {
+        identities = [:]
+        lookups = [:]
+        generation += 1
     }
 
     /// The addresses the server should listen on.
@@ -53,8 +72,9 @@ final class TailnetGuard {
         return hosts
     }
 
-    func isAllowedAddress(_ address: String) -> Bool {
-        ConnectPolicy.origin(of: address, allowLAN: allowLAN) != .elsewhere
+    /// `local`: the address of the listener the connection came in on.
+    func isAllowedAddress(_ address: String, via local: String) -> Bool {
+        ConnectPolicy.origin(of: address, via: local, allowLAN: allowLAN) != .elsewhere
     }
 
     /// Who Tailscale says the device at a tailnet address is; nil when it can't say. One lookup at a time per address,
@@ -64,15 +84,16 @@ final class TailnetGuard {
            Date.now.timeIntervalSince(known.checked) < (known.identity == nil ? 30 : 300) {
             return known.identity
         }
-        if let running = lookups[address] { return await running.value }
-        let cli = cli
-        let lookup = Task<TailnetIdentity?, Never> {
-            guard let cli else { return nil }
-            let result = await Shell.run(cli, ["whois", "--json", address], timeout: 3)
-            return result.ok ? TailnetIdentity.parse(whois: result.stdout) : nil
+        let generation = generation
+        let tailscale = tailscale
+        let lookup = lookups[address] ?? Task<TailnetIdentity?, Never> {
+            guard let result = await tailscale(["whois", "--json", address], 3), result.ok else { return nil }
+            return TailnetIdentity.parse(whois: result.stdout)
         }
         lookups[address] = lookup
         let identity = await lookup.value
+        // Tailscale stopped, or this Mac's account or address changed, while it asked: the answer no longer holds.
+        guard generation == self.generation else { return nil }
         lookups[address] = nil
         identities[address] = (identity, .now)
         return identity
@@ -80,9 +101,8 @@ final class TailnetGuard {
 
     /// The other Macs on the tailnet signed in as the same person.
     func macPeers() async -> [TailnetPeer] {
-        guard let cli else { return [] }
-        let result = await Shell.run(cli, ["status", "--json"], timeout: 8)
-        return result.ok ? Self.macPeers(status: result.stdout) : []
+        guard let result = await tailscale(["status", "--json"], 8), result.ok else { return [] }
+        return Self.macPeers(status: result.stdout)
     }
 
     /// From `tailscale status --json`: the peers that run macOS, belong to this Mac's user and carry no tags.
@@ -175,10 +195,14 @@ enum ConnectPolicy {
         }
     }
 
-    static func origin(of address: String, allowLAN: Bool) -> Origin {
-        if address == "127.0.0.1" || address == "::1" { return .loopback }
-        if isTailnet(address) { return .tailnet }
-        if allowLAN, LANAddresses.isPrivate(address) { return .lan }
+    /// `local`: the address of the listener the connection came in on. The address a connection claims to come from
+    /// proves nothing on its own (a device on the LAN can claim a tailnet address), so a connection counts as from the
+    /// tailnet only when it also reached the Mac's tailnet address, and as from the LAN only when it reached a LAN one.
+    static func origin(of address: String, via local: String, allowLAN: Bool) -> Origin {
+        let loopback = ["127.0.0.1", "::1"]
+        if loopback.contains(address), loopback.contains(local) { return .loopback }
+        if isTailnet(address), isTailnet(local) { return .tailnet }
+        if allowLAN, LANAddresses.isPrivate(address), LANAddresses.isPrivate(local) { return .lan }
         return .elsewhere
     }
 

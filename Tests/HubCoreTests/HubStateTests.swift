@@ -26,9 +26,14 @@ struct HubStateTests {
         // Whole seconds, as renew.sh writes it and renew-check.sh reads it.
         #expect(try read(state)["profileExpires"] as? String == "2026-12-17T10:20:30Z")
         #expect(RenewalState.read(from: state)?.expiresAt == Self.date("2026-12-17T10:20:30Z"))
+        // A state file without a date gets one, and keeps the rest.
+        try Data(#"{"device": "00008110-000000000000001E"}"#.utf8).write(to: URL(fileURLWithPath: state))
+        #expect(RenewalState.recordAppExpiry(Self.date("2026-12-18T09:00:00Z"), path: state))
+        #expect(try read(state)["profileExpires"] as? String == "2026-12-18T09:00:00Z")
+        #expect(try read(state)["device"] as? String == "00008110-000000000000001E")
     }
 
-    @Test func onlyEverMovesForwardAndKeepsTheRest() throws {
+    @Test func onlyEverMovesEarlierAndKeepsTheRest() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let state = try path("state.json")
         let original = """
@@ -45,15 +50,15 @@ struct HubStateTests {
         """
         try Data(original.utf8).write(to: URL(fileURLWithPath: state))
 
-        // Earlier or the same: nothing changes.
-        #expect(!RenewalState.recordAppExpiry(Self.date("2026-12-16T09:00:00Z"), path: state))
+        // Later (a device signed more recently) or the same: nothing changes, so the renewal is never put off.
+        #expect(!RenewalState.recordAppExpiry(Self.date("2026-12-20T08:00:00Z"), path: state))
         #expect(!RenewalState.recordAppExpiry(Self.date("2026-12-17T09:00:00Z"), path: state))
         #expect(String(decoding: try #require(FileManager.default.contents(atPath: state)), as: UTF8.self) == original)
 
-        // Later (another Mac renewed): the date moves, every other field stays as it was.
-        #expect(RenewalState.recordAppExpiry(Self.date("2026-12-20T08:00:00Z"), path: state))
+        // Earlier: the date moves, every other field stays as it was.
+        #expect(RenewalState.recordAppExpiry(Self.date("2026-12-16T08:00:00Z"), path: state))
         let after = try read(state)
-        #expect(after["profileExpires"] as? String == "2026-12-20T08:00:00Z")
+        #expect(after["profileExpires"] as? String == "2026-12-16T08:00:00Z")
         #expect(after["device"] as? String == "00008110-000000000000001E")
         #expect(after["expiryMoved"] as? Bool == false)
         #expect(after["lastSucceeded"] as? Bool == true)
@@ -108,6 +113,50 @@ struct HubStateTests {
         config.locked = false
         config.save(to: file)
         #expect(!HubConfig.load(from: file).locked)
+    }
+
+    /// The hub starting with the lock stored (`Retry.lock`): it puts the lock up; when it can't yet, the stored lock
+    /// stays, and the lock goes up as soon as it can.
+    @MainActor
+    @Test func theStoredLockGoesUpAtStartOrAsSoonAsItCan() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = try path("config.json")
+        var config = HubConfig.load(from: file)
+        config.locked = true
+        config.save(to: file)
+        let stored = { HubConfig.load(from: file).locked }
+        let refused = WireError(code: "accessibility", message: "Allow Blackhole in Accessibility.")
+
+        // It can: up at once.
+        var tries = 0
+        var waits: [Duration] = []
+        var up = await Retry.lock(wanted: stored, show: { tries += 1 }, wait: { waits.append($0) }, log: { _ in })
+        #expect(up && tries == 1 && waits.isEmpty)
+        #expect(stored())
+
+        // It can't yet (a new build not yet allowed in Accessibility): the stored lock stays, and it tries again,
+        // soon and then less often, until the lock is up.
+        tries = 0
+        up = await Retry.lock(wanted: stored, show: {
+            tries += 1
+            #expect(stored(), "still stored while it can't go up")
+            if tries < 4 { throw refused }
+        }, wait: { waits.append($0) }, log: { _ in })
+        #expect(up && tries == 4)
+        #expect(waits == [.seconds(2), .seconds(4), .seconds(8)])
+        #expect(stored())
+
+        // A phone takes the lock down while it can't go up: it stops trying.
+        tries = 0
+        up = await Retry.lock(wanted: stored, show: {
+            tries += 1
+            throw refused
+        }, wait: { _ in
+            var unlocked = HubConfig.load(from: file)
+            unlocked.locked = false
+            unlocked.save(to: file)
+        }, log: { _ in })
+        #expect(!up && tries == 1)
     }
 
     @Test func anOlderConfigKeepsItsSettingsAndGetsAnID() throws {

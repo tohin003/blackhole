@@ -39,7 +39,8 @@ final class HubServer {
         listeners.removeAll()
     }
 
-    private func makeListener(host: String) throws -> NWListener {
+    /// A listener's: WebSocket over TCP, on `host` only.
+    static func parameters(host: String, port: NWEndpoint.Port) -> NWParameters {
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
         parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(host), port: port)
@@ -52,10 +53,13 @@ final class HubServer {
         websocket.autoReplyPing = true
         // What the phone sends is small (taps, keys, clipboard text); a connection that hasn't said hello may send
         // far less (`ClientConnection.helloLimit`).
-        websocket.maximumMessageSize = Self.maximumMessageSize
+        websocket.maximumMessageSize = maximumMessageSize
         parameters.defaultProtocolStack.applicationProtocols.insert(websocket, at: 0)
+        return parameters
+    }
 
-        let listener = try NWListener(using: parameters)
+    private func makeListener(host: String) throws -> NWListener {
+        let listener = try NWListener(using: Self.parameters(host: host, port: port))
         listener.stateUpdateHandler = { state in
             switch state {
             case .ready: Log.info("server: listening on \(host):\(listener.port?.rawValue ?? 0)")
@@ -74,12 +78,12 @@ final class HubServer {
 
     private func accept(_ connection: NWConnection, via host: String) {
         let remote = Self.remoteAddress(connection.endpoint)
-        guard let remote, tailnet.isAllowedAddress(remote) else {
-            Log.warn("server: refused \(remote ?? "an unknown address"): not on this Mac's tailnet")
+        guard let remote, tailnet.isAllowedAddress(remote, via: host) else {
+            Log.warn("server: refused \(remote ?? "an unknown address") on \(host): not from this Mac or its tailnet")
             connection.cancel()
             return
         }
-        let client = ClientConnection(connection: connection, remote: remote)
+        let client = ClientConnection(connection: connection, remote: remote, local: host)
         onConnection?(client)
         if !client.isClosed { client.start() }
     }

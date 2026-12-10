@@ -12,6 +12,8 @@ final class ClientConnection {
 
     let id = UUID()
     let remote: String
+    /// The address of the listener it came in on (`ConnectPolicy.origin`).
+    let local: String
     private let connection: NWConnection
     private(set) var channel: Channel = .unknown
     private(set) var device = "iPhone"
@@ -24,6 +26,13 @@ final class ClientConnection {
     private(set) var helloStarted = false
     /// The most a connection may send before its hello succeeds.
     static let helloLimit = 16 * 1024
+    /// The message being read, piece by piece.
+    private var message = Data()
+    /// When the phone was last heard from: any message, a ping or a pong.
+    private var heard = ContinuousClock.now
+    /// While its phone holds keys: pings it, and closes the connection once it goes quiet (`watchForSilence`).
+    private var silenceWatch: Task<Void, Never>?
+    private let silenceLimit: Duration
 
     // Screen frames: one in flight, the newest waiting; older ones are dropped on a slow link.
     private var frameInFlight = false
@@ -56,9 +65,11 @@ final class ClientConnection {
     /// The UDP session, while it carries this connection's media.
     var udp: UDPServerSession? { mediaActive ? mediaSession : nil }
 
-    init(connection: NWConnection, remote: String) {
+    init(connection: NWConnection, remote: String, local: String, silenceLimit: Duration = .seconds(4)) {
         self.connection = connection
         self.remote = remote
+        self.local = local
+        self.silenceLimit = silenceLimit
     }
 
     func start() {
@@ -92,8 +103,12 @@ final class ClientConnection {
         helloTimer?.cancel()
     }
 
+    /// Reads the next piece of a message, and hands on each message once it is whole. Before the hello succeeds, a
+    /// message is refused as soon as it passes `helloLimit`, so the Mac never holds more of it than that; after, the
+    /// WebSocket's own limit (`HubServer.maximumMessageSize`) holds.
     private func receive() {
-        connection.receiveMessage { [weak self] content, context, _, error in
+        let most = channel == .unknown ? Self.helloLimit + 1 - message.count : HubServer.maximumMessageSize
+        connection.receive(minimumIncompleteLength: 1, maximumLength: most) { [weak self] content, context, isComplete, error in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 if let error {
@@ -101,6 +116,7 @@ final class ClientConnection {
                     self.close()
                     return
                 }
+                self.heard = .now
                 let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
                     as? NWProtocolWebSocket.Metadata
                 switch metadata?.opcode {
@@ -108,7 +124,17 @@ final class ClientConnection {
                     self.close()
                     return
                 case .text?, .binary?:
-                    if let content, !content.isEmpty { self.handle(content) }
+                    if let content { self.message.append(content) }
+                    if self.channel == .unknown, self.message.count > Self.helloLimit {
+                        Log.warn("client \(self.remote): more than \(Self.helloLimit) bytes before saying hello")
+                        self.close()
+                        return
+                    }
+                    if isComplete {
+                        let message = self.message
+                        self.message = Data()
+                        if !message.isEmpty { self.handle(message) }
+                    }
                 default:
                     break
                 }
@@ -117,12 +143,45 @@ final class ClientConnection {
         }
     }
 
-    private func handle(_ data: Data) {
-        if channel == .unknown, data.count > Self.helloLimit {
-            Log.warn("client \(remote): \(data.count) bytes before saying hello")
-            close()
+    /// While its phone holds keys on the Mac (`MacInput.watchHolding`): a ping now and then, and the connection closes
+    /// once nothing at all came from the phone for `silenceLimit`. A phone that left the Wi-Fi or was suspended while
+    /// holding ⌘ sends nothing more (a held modifier doesn't repeat), and TCP would take about ten minutes to notice;
+    /// closing lets go of its keys, and the phone, which sees the connection drop, forgets them too. The iPhone app's
+    /// WebSocket answers pings by itself.
+    func watchForSilence(_ on: Bool) {
+        guard on else {
+            silenceWatch?.cancel()
+            silenceWatch = nil
             return
         }
+        guard silenceWatch == nil, !closed else { return }
+        heard = .now
+        let every = silenceLimit / 4
+        silenceWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: every)
+                guard let self, !Task.isCancelled else { return }
+                if ContinuousClock.now - self.heard >= self.silenceLimit {
+                    Log.warn("client \(self.remote): nothing from \(self.device) for \(self.silenceLimit) while it held keys")
+                    self.close()
+                    return
+                }
+                self.ping()
+            }
+        }
+    }
+
+    private func ping() {
+        let metadata = NWProtocolWebSocket.Metadata(opcode: .ping)
+        metadata.setPongHandler(.main) { [weak self] error in
+            guard error == nil else { return }
+            MainActor.assumeIsolated { self?.heard = .now }
+        }
+        let context = NWConnection.ContentContext(identifier: "ping", metadata: [metadata])
+        connection.send(content: Data(), contentContext: context, isComplete: true, completion: .idempotent)
+    }
+
+    private func handle(_ data: Data) {
         do {
             let frame = try WireCoding.decoder.decode(ClientFrame.self, from: data)
             onFrame?(self, frame)
@@ -297,6 +356,7 @@ final class ClientConnection {
         guard !closed else { return }
         closed = true
         helloTimer?.cancel()
+        silenceWatch?.cancel()
         stopScreenKeepalive()
         connection.cancel()
         onClose?(self)

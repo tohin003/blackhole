@@ -18,11 +18,20 @@ final class MacInput: @unchecked Sendable {
     // On `queue`:
     private var keys = HeldKeys()
     private var drag: MouseDragSession!
-    private var backlog: [(step: InputStep, received: UInt64?)] = []
+    /// Each step waiting to be posted, with the phone it came from (nil: the hub's own).
+    private var backlog: [(step: InputStep, received: UInt64?, phone: UUID?)] = []
     /// An event's hold is running: the backlog waits for it.
     private var holding = false
     /// When the input being applied arrived, for the first event it posts.
     private var arrival: UInt64?
+    /// The phone whose input is being applied.
+    private var source: UUID?
+    /// Told when a phone starts or stops holding keys (`watchHolding`).
+    private var onHolding: ((UUID, Bool) -> Void)?
+
+    /// The most text one `type` may carry, in Unicode scalars: at 4 ms a character it takes four seconds, and every
+    /// phone's input waits behind it.
+    static let longestText = 1_000
 
     /// `poster` posts one event; `after` runs work on `queue` after a while. Their defaults are the real Mac's; the tests
     /// pass a fake poster and a scheduler they move by hand.
@@ -56,17 +65,45 @@ final class MacInput: @unchecked Sendable {
             guard let name = input.systemKey, InputInjector.systemKey(name) != nil else {
                 throw WireError.badRequest("Unknown system key \(input.systemKey ?? "")")
             }
+        case .type:
+            guard (input.text?.unicodeScalars.count ?? 0) <= Self.longestText else {
+                throw WireError.badRequest("Blackhole types at most \(Self.longestText) characters at a time. "
+                    + "Put longer text on the Mac's clipboard and paste it.")
+            }
         default:
             break
         }
         queue.async { self.apply(input, from: phone, received: received) }
     }
 
-    /// The phone went: its drag ends and every key it holds comes up, after whatever it sent before.
+    /// The phone went: what it sent that isn't posted yet is dropped, and what it pressed comes up (its drag ends,
+    /// every key it holds comes up, a click's button that is down comes up).
     func phoneLeft(_ phone: UUID) {
         queue.async {
+            let wasHolding = self.keys.held[phone] != nil
+            self.source = phone
             self.drag.clientLeft(phone)
             self.enqueue(self.keys.left(phone).map { InputStep(event: $0) })
+            self.source = nil
+            self.dropWaiting { $0 == phone }
+            if wasHolding { self.onHolding?(phone, false) }
+        }
+    }
+
+    /// `handler` is told, on the queue, whenever a phone starts (true) or stops (false) holding keys.
+    func watchHolding(_ handler: @escaping (UUID, Bool) -> Void) {
+        queue.sync { onHolding = handler }
+    }
+
+    /// The hub is quitting: what is pressed comes up now, before the process ends, and nothing else waiting is posted.
+    func letGo() {
+        queue.sync {
+            drag.interrupt()
+            for phone in Array(keys.held.keys) { enqueue(keys.left(phone).map { InputStep(event: $0) }) }
+            dropWaiting { _ in true }
+            // What's left are releases: they go now, without the gaps a hold would leave.
+            for entry in backlog { poster(entry.step.event) }
+            backlog = []
         }
     }
 
@@ -84,7 +121,13 @@ final class MacInput: @unchecked Sendable {
 
     private func apply(_ input: ScreenInputParams, from phone: UUID, received: UInt64) {
         arrival = received
-        defer { arrival = nil }
+        source = phone
+        let wasHolding = keys.held[phone] != nil
+        defer {
+            arrival = nil
+            source = nil
+            if (keys.held[phone] != nil) != wasHolding { onHolding?(phone, !wasHolding) }
+        }
         let flags = keys.flags(of: phone)
         switch input.action {
         case .dragStart, .dragMove, .dragEnd:
@@ -113,15 +156,32 @@ final class MacInput: @unchecked Sendable {
 
     fileprivate func enqueue(_ steps: [InputStep]) {
         for step in steps {
-            backlog.append((step, arrival))
+            backlog.append((step, arrival, source))
             arrival = nil
         }
         drain()
     }
 
+    /// Drops the waiting steps of the phones `drop` picks, except the releases of what is already pressed on the Mac:
+    /// those still go, so nothing stays down. A press that is dropped takes the next release of the same with it.
+    private func dropWaiting(_ drop: (UUID?) -> Bool) {
+        var unpressed: [Pressed: Int] = [:]
+        backlog = backlog.filter { entry in
+            guard drop(entry.phone) else { return true }
+            guard let press = entry.step.event.press else { return false }
+            if press.down {
+                unpressed[press.pressed, default: 0] += 1
+                return false
+            }
+            guard let count = unpressed[press.pressed] else { return true }
+            unpressed[press.pressed] = count > 1 ? count - 1 : nil
+            return false
+        }
+    }
+
     private func drain() {
         while !holding, !backlog.isEmpty {
-            let (step, received) = backlog.removeFirst()
+            let (step, received, _) = backlog.removeFirst()
             poster(step.event)
             if let received { times?.record(.input, since: received) }
             guard step.hold > .zero else { continue }
@@ -130,6 +190,35 @@ final class MacInput: @unchecked Sendable {
                 holding = false
                 drain()
             }
+        }
+    }
+}
+
+/// What a press and its release have in common.
+private enum Pressed: Hashable {
+    case key(CGKeyCode), button(CGMouseButton), media(Int32), text(String)
+}
+
+private extension InputEvent {
+    /// What it presses (true) or releases (false); nil for the rest: moves, drags, scrolls, a key's repeat.
+    var press: (pressed: Pressed, down: Bool)? {
+        switch self {
+        case let .key(code, down, isRepeat, _):
+            return down && isRepeat ? nil : (.key(code), down)
+        case let .modifier(code, flags):
+            return (.key(code), flags.isSuperset(of: HeldKeys.modifiers[code] ?? []))
+        case let .mouse(type, _, button, _, _):
+            switch type {
+            case .leftMouseDown, .rightMouseDown: return (.button(button), true)
+            case .leftMouseUp, .rightMouseUp: return (.button(button), false)
+            default: return nil
+            }
+        case let .media(type, down):
+            return (.media(type), down)
+        case let .text(text, down):
+            return (.text(text), down)
+        case .scroll, .open:
+            return nil
         }
     }
 }

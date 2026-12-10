@@ -185,6 +185,22 @@ struct VideoPacingTests {
         #expect(pacing.bitrate == 3_000_000 && pacing.takeBitrateChange(now: at(later + 1)) == 3_000_000)
     }
 
+    /// A phone may ask for any bitrate its JSON carries (9.22e18 decodes as an Int): raising towards it by 10% a step
+    /// would pass Int's range and trap. It is held to the highest instead.
+    @Test func aHugeBitrateAskedForIsHeldToTheHighest() {
+        var pacing = VideoPacing(target: 1_000_000, now: start)
+        pacing.setTarget(9_220_000_000_000_000_000)
+        #expect(pacing.target == VideoPacing.highestBitrate)
+        var later = 0
+        while pacing.bitrate < pacing.target, later < 1_000_000 {
+            later += 2_000
+            _ = pacing.takeBitrateChange(now: at(later))
+        }
+        #expect(pacing.bitrate == VideoPacing.highestBitrate)
+        #expect(VideoPacing(target: .max, now: start).target == VideoPacing.highestBitrate)
+        #expect(VideoPacing.allowed(-5) == VideoPacing.lowestBitrate)
+    }
+
     @Test func aDefaultBitrateFollowsTheSize() {
         #expect(VideoPacing.defaultBitrate(width: 1920, height: 1248, fps: 60) == 7_188_480)
         #expect(VideoPacing.defaultBitrate(width: 64, height: 64, fps: 1) == VideoPacing.lowestBitrate)

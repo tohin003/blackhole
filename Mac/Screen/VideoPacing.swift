@@ -36,6 +36,9 @@ struct VideoPacing {
     }
 
     static let lowestBitrate = 500_000
+    /// The most a phone may ask for: far above any link here, and far enough below Int's range that raising the
+    /// bitrate by `raise` can't overflow it.
+    static let highestBitrate = 1_000_000_000
     static let backlogSeconds = 0.035
     static let smallestBacklog = 16 * 1024
     static let cut = 0.7
@@ -91,10 +94,15 @@ struct VideoPacing {
 
     /// For a stream about to start: its first frame is a keyframe, as good as asked for.
     init(target: Int, now: ContinuousClock.Instant) {
-        self.target = max(target, Self.lowestBitrate)
+        self.target = Self.allowed(target)
         bitrate = self.target
         lastRaise = now
         asked = (.keyframe, now)
+    }
+
+    /// A bitrate a phone asked for, between the lowest and the highest.
+    static func allowed(_ bitrate: Int) -> Int {
+        min(max(bitrate, lowestBitrate), highestBitrate)
     }
 
     /// A default bitrate for a size and frame rate: 0.05 bits per pixel per frame, which gives text room to stay sharp
@@ -121,7 +129,7 @@ struct VideoPacing {
 
     /// The stream (re)started at this bitrate, which is also the one asked for.
     mutating func start(at bitrate: Int, now: ContinuousClock.Instant) {
-        target = max(bitrate, Self.lowestBitrate)
+        target = Self.allowed(bitrate)
         self.bitrate = target
         lastCut = nil
         lastRaise = now
@@ -130,7 +138,7 @@ struct VideoPacing {
 
     /// The bitrate asked for (the newest phone's); the current one comes down to it at once, or rises to it in steps.
     mutating func setTarget(_ newTarget: Int) {
-        target = max(newTarget, Self.lowestBitrate)
+        target = Self.allowed(newTarget)
         if bitrate > target {
             bitrate = target
             bitrateChanged = true

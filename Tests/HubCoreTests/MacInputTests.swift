@@ -232,6 +232,94 @@ struct MacInputTests {
         #expect(posted.events.count == pressed + 3)
     }
 
+    @Test func aPhoneThatLeftHasItsWaitingInputDroppedButWhatItPressedComesUp() throws {
+        let (input, posted, holds) = rig()
+        // The phone holds A, clicks (the release waits for the click's gap) and has text and a press of B behind it;
+        // the other phone's key waits behind them all.
+        try input.handle(keyDown(kVK_ANSI_A), from: phone)
+        try input.handle(params(.click, x: 0.2, y: 0.2), from: phone)
+        try input.handle(type("hello"), from: phone)
+        try input.handle(keyDown(kVK_ANSI_B), from: phone)
+        try input.handle(keyDown(kVK_ANSI_X), from: other)
+        input.sync()
+        let point = at(0.2, 0.2)
+        #expect(posted.events == [key(kVK_ANSI_A, down: true)] + click(point).prefix(2))
+        input.phoneLeft(phone)
+        input.sync()
+        holds.endAll(on: input)
+        // The click's button comes up and A comes up; the text and B, never posted, are dropped.
+        #expect(posted.events == [key(kVK_ANSI_A, down: true)] + click(point)
+            + [key(kVK_ANSI_X, down: true), key(kVK_ANSI_A, down: false)])
+    }
+
+    @Test func aDragOfAPhoneThatLeftLetsGoWithoutItsWaitingMoves() throws {
+        let (input, posted, holds) = rig()
+        try input.handle(params(.dragStart, x: 0.2, y: 0.2), from: phone)
+        try input.handle(params(.dragMove, x: 0.4, y: 0.4), from: phone)
+        input.sync()
+        // The press is posted; the move waits behind its 10 ms.
+        #expect(posted.events == [mouse(.mouseMoved, at(0.2, 0.2), clicks: nil), mouse(.leftMouseDown, at(0.2, 0.2))])
+        input.phoneLeft(phone)
+        input.sync()
+        holds.endAll(on: input)
+        #expect(posted.events == [mouse(.mouseMoved, at(0.2, 0.2), clicks: nil), mouse(.leftMouseDown, at(0.2, 0.2)),
+                                  mouse(.leftMouseUp, at(0.4, 0.4))])
+    }
+
+    @Test func itSaysWhenAPhoneStartsAndStopsHoldingKeys() throws {
+        let (input, _, holds) = rig()
+        final class Told: @unchecked Sendable {
+            private let lock = NSLock()
+            private var list: [String] = []
+            func add(_ line: String) { lock.withLock { list.append(line) } }
+            var lines: [String] { lock.withLock { list } }
+        }
+        let told = Told(), me = phone
+        input.watchHolding { who, holding in told.add("\(who == me ? "phone" : "other") \(holding)") }
+        // A held modifier counts, as a key does: neither repeats, so a phone holding one may send nothing for long.
+        try input.handle(keyDown(kVK_Command), from: phone)
+        try input.handle(keyDown(kVK_ANSI_A), from: phone)
+        try input.handle(keyDown(kVK_ANSI_A, isRepeat: true), from: phone)
+        try input.handle(keyUp(kVK_ANSI_A), from: phone)
+        try input.handle(params(.click, x: 0.5, y: 0.5), from: phone)
+        try input.handle(keyUp(kVK_Command), from: phone)
+        try input.handle(keyDown(kVK_ANSI_B), from: other)
+        input.phoneLeft(other)
+        input.sync()
+        holds.endAll(on: input)
+        #expect(told.lines == ["phone true", "phone false", "other true", "other false"])
+    }
+
+    @Test func quittingLetsGoOfEverythingAtOnce() throws {
+        let (input, posted, _) = rig()
+        try input.handle(keyDown(kVK_Command), from: phone)
+        try input.handle(keyDown(kVK_ANSI_A), from: other)
+        try input.handle(params(.dragStart, x: 0.2, y: 0.2), from: phone)
+        try input.handle(params(.dragMove, x: 0.4, y: 0.4), from: phone)
+        try input.handle(type("never typed"), from: other)
+        input.sync()
+        let pressed = posted.events.count
+        // No hold ends: the process is about to go, so the releases can't wait for one.
+        input.letGo()
+        let released = Array(posted.events.dropFirst(pressed))
+        #expect(released.contains(mouse(.leftMouseUp, at(0.4, 0.4), Self.leftCommand)))
+        #expect(released.contains(key(kVK_ANSI_A, down: false)))
+        #expect(released.contains(.modifier(CGKeyCode(kVK_Command), flags: [])))
+        #expect(released.count == 3, "only releases: the waiting move and text are dropped")
+    }
+
+    @Test func textLongerThanAThousandCharactersIsRefused() throws {
+        let (input, posted, holds) = rig()
+        let error = #expect(throws: WireError.self) { try input.handle(type(String(repeating: "é", count: 1_001)), from: phone) }
+        #expect(error?.code == "bad_request")
+        input.sync()
+        #expect(posted.events.isEmpty)
+        try input.handle(type(String(repeating: "a", count: 1_000)), from: phone)
+        input.sync()
+        holds.endAll(on: input)
+        #expect(posted.events.count == 2_000)
+    }
+
     @Test func aKeyUpForAKeyNotDownDoesNothing() throws {
         let (input, posted, _) = rig()
         try input.handle(keyUp(kVK_ANSI_A), from: phone)

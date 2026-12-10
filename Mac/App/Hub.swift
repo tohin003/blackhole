@@ -32,8 +32,8 @@ final class Hub {
     /// The phone asked the Mac to sleep: stay-awake lets go until it wakes.
     @ObservationIgnored var sleepRequested = false
     @ObservationIgnored var quitSources: [DispatchSourceSignal] = []
-    /// A phone set the mute while the closed lid had it muted: theirs stands until the lid opens, and after.
-    @ObservationIgnored var lidMuteHandedOver = false
+    /// The mute while the lid is closed, which gives back exactly what it took.
+    @ObservationIgnored var lidMute = LidMute(marker: HubPaths.lidMuted)
     /// The Mac's own output volume and mute.
     @ObservationIgnored private let output = OutputWatch()
     @ObservationIgnored private var outputPending = false
@@ -110,16 +110,20 @@ final class Hub {
         output.start()
         // Reasserted on every start: a hub that crashed may have left sleep switched off, or the mute on.
         updateStayAwake(retry: true)
-        // A Mac locked from the phone stays locked through a restart or a crash of the hub.
+        // A Mac locked from the phone stays locked through a restart or a crash of the hub, also when the lock can't
+        // go up yet (a new build not yet allowed in Accessibility): it goes up as soon as macOS lets it.
         if config.locked {
-            Task {
-                do {
-                    try await setPrivacyScreen(true)
-                    Log.info("privacy screen: back on, as it was when the hub stopped")
-                } catch {
-                    Log.warn("privacy screen: couldn't put the lock back: \((error as? WireError)?.message ?? error.localizedDescription)")
-                    setLocked(false)
-                }
+            Task { [weak self] in
+                let up = await Retry.lock(wanted: { self.map { $0.config.locked && !$0.curtain.isOn } ?? false },
+                                          show: { try await self?.setPrivacyScreen(true) },
+                                          wait: { try? await Task.sleep(for: $0) })
+                if up { Log.info("privacy screen: back on, as it was when the hub stopped") }
+            }
+        }
+        // A phone that holds keys is pinged, so one that goes quiet lets go of them within seconds.
+        MacInput.mac.watchHolding { [weak self] phone, holding in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.clients[phone]?.watchForSilence(holding) }
             }
         }
 
@@ -129,12 +133,9 @@ final class Hub {
         let server = HubServer(port: config.port, tailnet: tailnet)
         server.onConnection = { [weak self] client in self?.register(client) }
         self.server = server
-        Task {
-            tailnetSeen = LANAddresses.tailnet()
-            await tailnet.refresh()
-            bind()
-            followNetwork()
-        }
+        tailnetSeen = LANAddresses.tailnet()
+        followTailnet()
+        followNetwork()
         Log.info("hub: started, version \(Self.version)")
     }
 
@@ -152,14 +153,28 @@ final class Hub {
         let seen = LANAddresses.tailnet()
         guard seen != tailnetSeen else { return }
         tailnetSeen = seen
+        followTailnet()
+    }
+
+    /// Asks Tailscale for this Mac's tailnet address and listens on it. Tailscale may put its address on the interface
+    /// well before its CLI answers with it (at login): while the interface has an address the hub doesn't listen on,
+    /// it asks again, soon and then less often (`Retry.tailnet`), and stops once it listens there or the address goes.
+    private func followTailnet() {
         tailnetCheck?.cancel()
         tailnetCheck = Task { [weak self] in
-            // Tailscale may put its address on the interface a moment before its CLI answers with it: a few tries.
-            for attempt in 0..<3 {
-                if attempt > 0 { try? await Task.sleep(for: .seconds(5)) }
-                guard let self, !Task.isCancelled else { return }
-                if await self.tailnet.refresh() { self.bind() }
-                if self.tailnet.ipv4.map(seen.contains) ?? seen.isEmpty { return }
+            var attempt = 0
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.tailnet.refresh()
+                guard !Task.isCancelled else { return }
+                self.bind()
+                let seen = LANAddresses.tailnet()
+                guard let wait = Retry.tailnet(interfaces: seen, listening: self.listening, attempt: attempt) else { return }
+                if attempt == 0 {
+                    Log.info("hub: Tailscale's interface has \(seen.joined(separator: ", ")), which it doesn't say yet: asking again")
+                }
+                attempt += 1
+                try? await Task.sleep(for: wait)
             }
         }
     }
@@ -199,9 +214,11 @@ final class Hub {
     // MARK: Clients
 
     private func register(_ client: ClientConnection) {
-        // Each connection that hasn't said hello yet costs a little: only a few at once from one address (a phone
-        // opens three), so one device knocking can't keep the others out.
-        guard clients.values.filter({ $0.channel == .unknown && $0.remote == client.remote }).count < 8 else {
+        // Each connection that hasn't said hello yet costs a little (up to `ClientConnection.helloLimit`): only a few
+        // at once from one address (a phone opens three), so one device knocking can't keep the others out, and a few
+        // dozen in all, so many addresses can't add up to much.
+        let waiting = clients.values.filter { $0.channel == .unknown }
+        guard waiting.count < 32, waiting.filter({ $0.remote == client.remote }).count < 8 else {
             Log.warn("hub: refused \(client.remote): too many connections waiting to say hello")
             client.close()
             return

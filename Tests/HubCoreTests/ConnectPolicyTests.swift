@@ -70,15 +70,166 @@ struct ConnectPolicyTests {
         #expect(!decide(.elsewhere, token: true).accepted)
     }
 
+    /// The Mac's listeners: loopback, its tailnet address, its LAN address.
+    static let loopback = "127.0.0.1", tailnet = "100.64.0.1", lan = "192.168.1.5"
+
     @Test func whereAConnectionComesFrom() {
-        #expect(ConnectPolicy.origin(of: "127.0.0.1", allowLAN: false) == .loopback)
-        #expect(ConnectPolicy.origin(of: "::1", allowLAN: false) == .loopback)
-        #expect(ConnectPolicy.origin(of: "100.101.102.103", allowLAN: false) == .tailnet)
-        #expect(ConnectPolicy.origin(of: "fd7a:115c:a1e0::1", allowLAN: false) == .tailnet)
-        #expect(ConnectPolicy.origin(of: "100.128.0.1", allowLAN: false) == .elsewhere)
-        #expect(ConnectPolicy.origin(of: "192.168.1.20", allowLAN: false) == .elsewhere)
-        #expect(ConnectPolicy.origin(of: "192.168.1.20", allowLAN: true) == .lan)
-        #expect(ConnectPolicy.origin(of: "8.8.8.8", allowLAN: true) == .elsewhere)
+        let origin = ConnectPolicy.origin
+        // Loopback, on the loopback listener.
+        #expect(origin("127.0.0.1", Self.loopback, false) == .loopback)
+        #expect(origin("::1", Self.loopback, false) == .loopback)
+        // The tailnet, on the tailnet listener.
+        #expect(origin("100.101.102.103", Self.tailnet, false) == .tailnet)
+        #expect(origin("fd7a:115c:a1e0::1", "fd7a:115c:a1e0::5", false) == .tailnet)
+        #expect(origin("100.128.0.1", Self.tailnet, false) == .elsewhere, "just outside 100.64.0.0/10")
+        // The LAN, on a LAN listener, only when the config opens it.
+        #expect(origin("192.168.1.20", Self.lan, true) == .lan)
+        #expect(origin("192.168.1.20", Self.lan, false) == .elsewhere)
+        #expect(origin("8.8.8.8", Self.lan, true) == .elsewhere)
+    }
+
+    @Test func anAddressCountsOnlyOnTheListenerItBelongsTo() {
+        let origin = ConnectPolicy.origin
+        // A device on the LAN claiming a tailnet address (Tailscale stopped, LAN listening on): not the tailnet, so
+        // Tailscale's answers about that address never let it in.
+        #expect(origin("100.101.102.103", Self.lan, true) == .elsewhere)
+        #expect(origin("100.101.102.103", Self.loopback, true) == .elsewhere)
+        // Loopback claimed on another listener.
+        #expect(origin("127.0.0.1", Self.tailnet, true) == .elsewhere)
+        #expect(origin("127.0.0.1", Self.lan, true) == .elsewhere)
+        // A LAN address on the tailnet or loopback listener.
+        #expect(origin("192.168.1.20", Self.tailnet, true) == .elsewhere)
+        #expect(origin("192.168.1.20", Self.loopback, true) == .elsewhere)
+    }
+
+    // MARK: What Tailscale said
+
+    /// Tailscale's CLI, answered by hand.
+    final class FakeTailscale: @unchecked Sendable {
+        private let lock = NSLock()
+        private var status: Data?
+        private var whoisAnswer: Data?
+        private var whoisGate: CheckedContinuation<Void, Never>?
+        private var holdWhois = false
+        private(set) var whoisCalls = 0
+
+        /// This Mac as `tailscale status --json` says it; nil: Tailscale doesn't answer.
+        func say(owner: Int64?, ip: String = "100.64.0.1") {
+            lock.withLock {
+                status = owner.map { Data(#"{"Self": {"UserID": \#($0), "TailscaleIPs": ["\#(ip)"], "DNSName": "mac.ts.net."}}"#.utf8) }
+            }
+        }
+
+        func whois(_ answer: Data?, hold: Bool = false) {
+            lock.withLock {
+                whoisAnswer = answer
+                holdWhois = hold
+            }
+        }
+
+        /// Lets a held `whois` answer.
+        func release() {
+            lock.withLock {
+                whoisGate?.resume()
+                whoisGate = nil
+                holdWhois = false
+            }
+        }
+
+        var waiting: Bool { lock.withLock { whoisGate != nil } }
+
+        func run(_ arguments: [String], timeout: TimeInterval) async -> ProcessResult? {
+            if arguments.first == "whois" {
+                let hold = lock.withLock {
+                    whoisCalls += 1
+                    return holdWhois
+                }
+                if hold { await withCheckedContinuation { gate in lock.withLock { whoisGate = gate } } }
+            }
+            let out = lock.withLock { arguments.first == "whois" ? whoisAnswer : status }
+            return ProcessResult(status: out == nil ? 1 : 0, stdout: out ?? Data(), stderr: Data())
+        }
+    }
+
+    @MainActor
+    @Test func anAnswerAboutADeviceGoesWhenTailscaleStops() async {
+        let tailscale = FakeTailscale()
+        let guardian = TailnetGuard(tailscale: tailscale.run)
+        tailscale.say(owner: Self.owner)
+        tailscale.whois(Self.whois)
+        await guardian.refresh()
+        #expect(guardian.ownerID == Self.owner && guardian.ipv4 == "100.64.0.1")
+        #expect(await guardian.identity(of: "100.101.102.103") == Self.phone)
+        #expect(await guardian.identity(of: "100.101.102.103") == Self.phone)
+        #expect(tailscale.whoisCalls == 1, "kept a while")
+        // Tailscale says the same again: still kept.
+        await guardian.refresh()
+        #expect(await guardian.identity(of: "100.101.102.103") == Self.phone)
+        #expect(tailscale.whoisCalls == 1)
+
+        // Tailscale stops: this Mac's owner and every answer go, and the next question goes to Tailscale.
+        tailscale.say(owner: nil)
+        tailscale.whois(nil)
+        await guardian.refresh()
+        #expect(guardian.ownerID == nil && guardian.ipv4 == nil)
+        #expect(await guardian.identity(of: "100.101.102.103") == nil)
+        #expect(tailscale.whoisCalls == 2)
+        #expect(!ConnectPolicy.decide(origin: .tailnet, tokenMatches: false, autoLink: true, owner: guardian.ownerID,
+                                      peer: Self.phone, linked: [Self.phone.stableID]).accepted)
+    }
+
+    @MainActor
+    @Test func anAnswerGoesWhenTheMacsAccountOrAddressChanges() async {
+        let tailscale = FakeTailscale()
+        let guardian = TailnetGuard(tailscale: tailscale.run)
+        tailscale.whois(Self.whois)
+        tailscale.say(owner: Self.owner)
+        await guardian.refresh()
+        _ = await guardian.identity(of: "100.101.102.103")
+        tailscale.say(owner: 42)
+        await guardian.refresh()
+        #expect(guardian.ownerID == 42)
+        _ = await guardian.identity(of: "100.101.102.103")
+        #expect(tailscale.whoisCalls == 2, "another account: asked again")
+        tailscale.say(owner: 42, ip: "100.64.0.9")
+        #expect(await guardian.refresh())
+        _ = await guardian.identity(of: "100.101.102.103")
+        #expect(tailscale.whoisCalls == 3, "another address: asked again")
+    }
+
+    @MainActor
+    @Test func aQuestionUnderWayWhenTailscaleStopsKeepsNothing() async throws {
+        let tailscale = FakeTailscale()
+        let guardian = TailnetGuard(tailscale: tailscale.run)
+        tailscale.say(owner: Self.owner)
+        await guardian.refresh()
+        tailscale.whois(Self.whois, hold: true)
+        let asking = Task { await guardian.identity(of: "100.101.102.103") }
+        for _ in 0..<500 where !tailscale.waiting { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(tailscale.waiting)
+        tailscale.say(owner: nil)
+        await guardian.refresh()
+        tailscale.release()
+        #expect(await asking.value == nil, "Tailscale's late answer no longer holds")
+        tailscale.whois(nil)
+        #expect(await guardian.identity(of: "100.101.102.103") == nil)
+        #expect(tailscale.whoisCalls == 2, "nothing was kept")
+    }
+
+    // MARK: Listening on the tailnet
+
+    @Test func theHubAsksTailscaleAgainWhileItsAddressIsntListenedOn() {
+        let address = ["100.64.0.1"]
+        // At login: the interface has the address, the hub listens on loopback only.
+        #expect(Retry.tailnet(interfaces: address, listening: ["127.0.0.1"], attempt: 0) == .seconds(2))
+        #expect((0..<8).compactMap { Retry.tailnet(interfaces: address, listening: ["127.0.0.1"], attempt: $0) }
+            == [2, 4, 8, 16, 32, 60, 60, 60].map { Duration.seconds($0) }, "less often, at most a minute apart")
+        // Listening there: nothing more to do.
+        #expect(Retry.tailnet(interfaces: address, listening: ["100.64.0.1", "127.0.0.1"], attempt: 3) == nil)
+        // No tailnet address on any interface (Tailscale off): nothing runs.
+        #expect(Retry.tailnet(interfaces: [], listening: ["127.0.0.1"], attempt: 0) == nil)
+        // The address changed and the hub still listens on the old one: ask again.
+        #expect(Retry.tailnet(interfaces: ["100.64.0.2"], listening: ["100.64.0.1", "127.0.0.1"], attempt: 0) != nil)
     }
 
     /// Shaped like `tailscale whois --json` for an iPhone (values made up).

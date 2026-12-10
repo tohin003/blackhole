@@ -69,7 +69,7 @@ extension Hub {
             client.identify(channel: channel, device: hello.device)
             updateDevices()
             Log.info("hub: \(hello.device) connected (\(hello.channel)) from \(client.remote)")
-            // Another Mac may have renewed the iPhone app: its own date wins when it's later.
+            // The phone's own date fills in a missing one or brings the renewal forward, never puts it off.
             if channel == .control, let expires = hello.appExpires, RenewalState.recordAppExpiry(expires) {
                 refreshRenewal()
             }

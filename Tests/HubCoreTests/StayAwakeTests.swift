@@ -71,4 +71,100 @@ struct StayAwakeTests {
         // A battery that isn't reporting its level doesn't stop it.
         #expect(decide(power: PowerInfo(batteryPercent: nil, charging: nil, onAC: false)).disableSleep)
     }
+
+    // MARK: The lid-closed mute
+
+    /// The Mac's outputs by UID, muted or not, and which is the default; never a real one.
+    final class Outputs: SoundOutputs {
+        var current: String?
+        var mutes: [String: Bool]
+
+        init(current: String?, _ mutes: [String: Bool]) {
+            self.current = current
+            self.mutes = mutes
+        }
+
+        func muted(_ device: String) -> Bool? { mutes[device] }
+
+        func setMuted(_ muted: Bool, device: String) throws {
+            guard mutes[device] != nil else { throw WireError.failed("gone") }
+            mutes[device] = muted
+        }
+    }
+
+    func lidMute() -> LidMute {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "blackhole-lid-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return LidMute(marker: folder.appending(path: "lid-muted").path)
+    }
+
+    @Test func theLidMuteGivesBackExactlyWhatItTook() {
+        var mute = lidMute()
+        defer { try? FileManager.default.removeItem(atPath: (mute.marker as NSString).deletingLastPathComponent) }
+        let outputs = Outputs(current: "BuiltInSpeakers", ["BuiltInSpeakers": false, "Headphones": false])
+        mute.update(mute: true, outputs: outputs, log: { _ in })
+        #expect(outputs.mutes["BuiltInSpeakers"] == true && mute.taken == "BuiltInSpeakers")
+        // Headphones plugged in to listen while the lid is closed become the default: left alone.
+        outputs.current = "Headphones"
+        mute.update(mute: true, outputs: outputs, log: { _ in })
+        #expect(outputs.mutes["Headphones"] == false)
+        // The person mutes the headphones themselves; the lid opens: only the speakers it muted come back.
+        outputs.mutes["Headphones"] = true
+        mute.update(mute: false, outputs: outputs, log: { _ in })
+        #expect(outputs.mutes == ["BuiltInSpeakers": false, "Headphones": true])
+        #expect(mute.taken == nil)
+    }
+
+    @Test func anOutputAlreadyMutedWhenTheLidClosesIsLeftAndNothingElseIsMuted() {
+        var mute = lidMute()
+        defer { try? FileManager.default.removeItem(atPath: (mute.marker as NSString).deletingLastPathComponent) }
+        let outputs = Outputs(current: "BuiltInSpeakers", ["BuiltInSpeakers": true, "Headphones": false])
+        mute.update(mute: true, outputs: outputs, log: { _ in })
+        #expect(mute.taken == nil)
+        // A later decision while the lid stays closed (the power source changed) with headphones now the default.
+        outputs.current = "Headphones"
+        mute.update(mute: true, outputs: outputs, log: { _ in })
+        #expect(outputs.mutes == ["BuiltInSpeakers": true, "Headphones": false])
+        mute.update(mute: false, outputs: outputs, log: { _ in })
+        #expect(outputs.mutes == ["BuiltInSpeakers": true, "Headphones": false], "nothing was taken, nothing given")
+        // The next closing decides afresh.
+        mute.update(mute: true, outputs: outputs, log: { _ in })
+        #expect(outputs.mutes["Headphones"] == true)
+    }
+
+    @Test func aHubThatCrashedGivesBackWhatTheLastOneTook() {
+        var first = lidMute()
+        defer { try? FileManager.default.removeItem(atPath: (first.marker as NSString).deletingLastPathComponent) }
+        let outputs = Outputs(current: "BuiltInSpeakers", ["BuiltInSpeakers": false, "Display": false])
+        first.update(mute: true, outputs: outputs, log: { _ in })
+        // The next hub starts with the lid open and a display's speakers as the default.
+        outputs.current = "Display"
+        var next = LidMute(marker: first.marker)
+        next.update(mute: false, outputs: outputs, log: { _ in })
+        #expect(outputs.mutes == ["BuiltInSpeakers": false, "Display": false])
+        // A hub mutes the display's speakers and crashes; the next starts with the lid still closed: it doesn't mute
+        // again on top, and gives back what the crashed one took when the lid opens.
+        var crashed = LidMute(marker: first.marker)
+        crashed.update(mute: true, outputs: outputs, log: { _ in })
+        next = LidMute(marker: first.marker)
+        next.update(mute: true, outputs: outputs, log: { _ in })
+        #expect(outputs.mutes == ["BuiltInSpeakers": false, "Display": true])
+        next.update(mute: false, outputs: outputs, log: { _ in })
+        #expect(outputs.mutes == ["BuiltInSpeakers": false, "Display": false])
+    }
+
+    @Test func aMuteAPhoneSetIsTheirs() {
+        var mute = lidMute()
+        defer { try? FileManager.default.removeItem(atPath: (mute.marker as NSString).deletingLastPathComponent) }
+        let outputs = Outputs(current: "BuiltInSpeakers", ["BuiltInSpeakers": false])
+        mute.update(mute: true, outputs: outputs, log: { _ in })
+        // A phone unmutes while the lid is closed: the hub doesn't mute again, and doesn't touch it when the lid opens.
+        mute.handOver()
+        outputs.mutes["BuiltInSpeakers"] = false
+        mute.update(mute: true, outputs: outputs, log: { _ in })
+        #expect(outputs.mutes["BuiltInSpeakers"] == false)
+        outputs.mutes["BuiltInSpeakers"] = true
+        mute.update(mute: false, outputs: outputs, log: { _ in })
+        #expect(outputs.mutes["BuiltInSpeakers"] == true)
+    }
 }

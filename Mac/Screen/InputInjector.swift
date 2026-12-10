@@ -100,8 +100,7 @@ enum InputInjector {
             return drag(from: at, to: to, flags: flags)
         case .scroll:
             let move = input.x != nil && input.y != nil ? [InputStep(event: move(to: at, flags: held))] : []
-            return move + [InputStep(event: .scroll(dx: Int32((input.dx ?? 0).rounded()),
-                                                    dy: Int32((input.dy ?? 0).rounded()), flags: flags))]
+            return move + [InputStep(event: .scroll(dx: wheel(input.dx), dy: wheel(input.dy), flags: flags))]
         case .type:
             return type(input.text ?? "")
         case .key:
@@ -110,6 +109,13 @@ enum InputInjector {
         case .dragStart, .dragMove, .dragEnd, .keyDown, .keyUp, .systemKey:
             return []
         }
+    }
+
+    /// A scroll amount as the event takes it, whatever number the phone sent: converting one past Int32's range would
+    /// stop the hub.
+    static func wheel(_ points: Double?) -> Int32 {
+        guard let points, points.isFinite else { return 0 }
+        return Int32(min(max(points.rounded(), Double(Int32.min)), Double(Int32.max)))
     }
 
     static func move(to point: CGPoint, flags: CGEventFlags) -> InputEvent {

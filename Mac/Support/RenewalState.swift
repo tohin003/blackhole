@@ -40,10 +40,11 @@ enum RenewalState {
         Log.info("renew: automatic renewal \(on ? "on" : "off")")
     }
 
-    /// The iPhone app said when its signing ends (its `hello`): another Mac may have renewed it since this one did.
-    /// Moves state.json's end date forward, never back, keeping every other field; written as renew.sh writes it
-    /// (whole seconds in UTC, a temporary file, then a rename). True when it moved. A date more than `latestExpiry`
-    /// ahead is refused.
+    /// The iPhone app said when its signing ends (its `hello`). Fills in state.json's end date when it has none and
+    /// moves it earlier, never later: any phone that gets in may report a date, and a later one (another device signed
+    /// more recently) would put off renewing the phone this Mac installs on. Keeps every other field; written as
+    /// renew.sh writes it (whole seconds in UTC, a temporary file, then a rename). True when it moved. A date more than
+    /// `latestExpiry` ahead is refused.
     @discardableResult
     static func recordAppExpiry(_ expires: Date, path: String = HubPaths.renewState, now: Date = .now) -> Bool {
         guard expires.timeIntervalSince(now) <= latestExpiry else {
@@ -57,7 +58,7 @@ enum RenewalState {
             state = object
         }
         let whole = Date(timeIntervalSince1970: expires.timeIntervalSince1970.rounded(.down))
-        if let recorded = Stamp.parse(state["profileExpires"]), recorded >= whole { return false }
+        if let recorded = Stamp.parse(state["profileExpires"]), recorded <= whole { return false }
         state["profileExpires"] = Stamp.utc.string(from: whole)
         guard var data = try? JSONSerialization.data(withJSONObject: state,
                                                      options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
@@ -72,7 +73,7 @@ enum RenewalState {
             Log.warn("renew: couldn't record the iPhone app's end date: \(error.localizedDescription)")
             return false
         }
-        Log.info("renew: the iPhone app says it's signed until \(Stamp.utc.string(from: whole)) (renewed elsewhere)")
+        Log.info("renew: the iPhone app says it's signed until \(Stamp.utc.string(from: whole)), sooner than recorded")
         return true
     }
 
