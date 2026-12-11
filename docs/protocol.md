@@ -41,6 +41,7 @@ An error is `{code, message}`. Codes used by the Mac:
 | `accessibility` | The Mac has not allowed Accessibility. |
 | `screen_recording` | The Mac has not allowed Screen Recording. |
 | `screen_off` | The live screen is switched off in Blackhole. |
+| `stopped` | Someone stopped the capture at the Mac: `screen.start` without `resume` and `screen.audio` start nothing (see "When the capture stops"). The message says how to start it again. |
 | `no_udp` | The Mac speaks another version of the UDP transport. |
 
 Before its `hello` succeeds, a connection can send exactly one `hello` and nothing else, and at most 16 KiB (`ClientConnection.helloLimit`): the Mac reads it piece by piece and closes the connection as soon as it passes that. Any other request gets `unauthorized` and the Mac closes the connection. At most 32 connections may wait for their `hello` at once, 8 from one address. A newcomer is never turned away for it: to make room the Mac closes the oldest waiting connection of the newcomer's own address when that holds 8, otherwise of the address that holds the most (`ClientConnection.toClose`). After it, a message may be up to 1 MiB (`HubServer.maximumMessageSize`).
@@ -117,16 +118,16 @@ The Mac pushes the `hub` event to every control connection when something a phon
 | `mac.renewAuto` | `{enabled}` | `HubInfo` | Automatic renewal on or off. |
 | `mac.permission` | `{kind}` | `OKResult` | `kind` is `screen` or `accessibility`: shows macOS's request or opens the right pane on the Mac. |
 | `tailnet.peers` | none | `[TailnetPeer]` | The other Macs on the tailnet that are signed in as the same person: `name`, `dnsName?`, `ip` (IPv4), `online`. Tagged devices and devices that are not macOS are left out. Sorted by name. |
-| `screen.sharing` | `{enabled}` | `HubInfo` | Live screen on or off. Off: nothing is captured and watching is refused. |
+| `screen.sharing` | `{enabled}` | `HubInfo` | Live screen on or off. Off: nothing is captured and watching is refused. Turning it off also ends a stop made at the Mac. |
 | `screen.privacy` | `{enabled}` | `HubInfo` | The lock. Works whether or not anyone is watching. It stays on through a restart of the app; if it can't go up when the app starts (Accessibility not yet allowed), it stays on in the config and goes up as soon as it can. |
 | `screen.displays` | none | `[DisplayInfo]` | Each display and its Spaces. |
 | `screen.space` | `ScreenSpaceParams` | `[DisplayInfo]` | `targetIndex`, or `step` (-1, +1), or `missionControl`. Needs Accessibility. The answer goes once the Mac has arrived. |
-| `screen.start` | `ScreenStartParams` | `OKResult` | Screen channel. Starts the picture. Needs Screen Recording. `codec` is `hevc`, `h264` or `jpeg`; the Mac falls back in that order. |
+| `screen.start` | `ScreenStartParams` | `OKResult` | Screen channel. Starts the picture. Needs Screen Recording. `codec` is `hevc`, `h264` or `jpeg`; the Mac falls back in that order. While a stop made at the Mac holds it fails with `stopped`, unless `resume` is `true`, which ends that stop: send `resume` only when the person asks to start again. |
 | `screen.stop` | none | `OKResult` | |
 | `screen.feedback` | `ScreenFeedback` | none | Fire-and-forget, many a second, from the phone: what it decoded, tokens to acknowledge, a request for a refresh. |
 | `screen.viewport` | `{displayId, visible?}` | `OKResult` | Sent after a zoom or pan settles; `visible` is a `ScreenRegion` (fractions of the display), missing for the whole display. The Mac answers only if the frame has an `id`. |
 | `screen.transport` | `ScreenTransportParams` | `ScreenTransportResult` | Screen or audio channel only. Asks for the picture or the sound over UDP. An empty `versions` ends it. Types are in `Shared/Transport/TransportNegotiation.swift`. |
-| `screen.audio` | `ScreenAudioParams?` | `MacAudioFormat` | Audio channel only. Starts the sound. No parameters means AAC-LC, untimed. Needs Screen Recording. |
+| `screen.audio` | `ScreenAudioParams?` | `MacAudioFormat` | Audio channel only. Starts the sound. No parameters means AAC-LC, untimed. Needs Screen Recording. Fails with `stopped` while a stop made at the Mac holds. |
 | `screen.input` | `ScreenInputParams` | `OKResult` | See below. Needs Accessibility. |
 
 ## Input
@@ -174,8 +175,16 @@ Over UDP, `screen.transport` moves the picture and the sound onto an encrypted U
 |---|---|---|
 | `hub` | `HubInfo` | To every control connection when something it shows changes. |
 | `toast` | `{message, level}` | For example "Someone unlocked the Mac at its keyboard." (level `warning`). |
-| `screen.stream` | `{framesPerSecond, maxFramesPerSecond}` | To a phone watching video, when the capture's frame rate changes. |
+| `screen.stream` | `{framesPerSecond, maxFramesPerSecond, paused?}` | To a phone watching video, when the capture's frame rate changes, and to every phone watching, video or JPEG, when the capture stops or comes back. `paused` is absent while frames flow; otherwise it says why the picture is paused, with `framesPerSecond` 0 on video (see below). A phone should show that the picture is paused rather than a frozen frame, and treat a value it does not know as paused. |
 | `screen.spaces` | `[DisplayInfo]` | To the phones watching, when a display's current Space changes, whoever changed it. |
+
+### When the capture stops
+
+The capture can stop without a phone asking. What follows depends on why (`CaptureStop` and `StopAtTheMac` in `Mac/Screen/CaptureRecovery.swift`). Phones on video and phones on JPEG both get `screen.stream` with `paused`, and again without it when the capture is back. A phone on JPEG gets `framesPerSecond` equal to `maxFramesPerSecond`, as JPEG has no frame-rate limit to tell.
+
+- **No display to capture** (the lid closed, the display slept or went away): `paused` is `"noDisplay"`. The phones keep their connections while it is down. The Mac starts the picture and the sound again by itself once a display may be back (the Mac woke, the displays changed, the lid opened), and the picture also when a phone watching it sets up UDP again; it sends `screen.stream` again without `paused`, and the picture comes back from a keyframe. When the sound starts again, phones getting Opus over UDP carry on, but phones getting AAC over the WebSocket have their sound connection closed, so they ask again (`screen.audio`) and get the new encoder's format.
+- **Stopped by someone at the Mac** (macOS's own screen-recording control): `paused` is `"stopped"`. Whichever stream reported it, picture or sound, every capture the Mac runs stops at once with it, every display's picture (video and JPEG) and the sound, and each is held as stopped: the phones watching get `paused: "stopped"`, and every phone keeps its connection. The Mac remembers this stop for as long as it runs, for the picture and the sound together. Phones leaving and reconnecting, UDP set up again, the Mac waking, the lid and display changes all leave it. While it holds, no capture starts by itself, and `screen.start` without `resume` and every `screen.audio` fail with `stopped` and start nothing. A start, restart or change of settings under way when the stop comes is stopped as soon as ScreenCaptureKit answers, and its phones are held as stopped with the rest; a `screen.start` whose video encoder didn't start then fails with `stopped` rather than fall back to JPEG, and a `screen.audio` waiting on a sound capture that was starting fails with `stopped`. It ends only with `screen.start` with `resume: true`, or when the live screen is turned off and on (`screen.sharing`). A `resume` ends it for every phone but starts only the resuming phone's stream, which every phone watching the same display the same way (video or JPEG) shares. Every other stream stays held as stopped and its phones keep `paused: "stopped"`; the Mac starts it again when one of them sends `screen.start`, which no longer needs `resume`. Once the resuming phone's picture has started, sound held for phones still listening starts again by itself, as after a "no display" pause: phones getting Opus over UDP carry on, and phones getting AAC over the WebSocket have their sound connection closed and ask again. A phone whose `screen.audio` was refused asks again itself. A phone sends `resume` only when its person asks to start again, never when it reconnects by itself. A phone that does not know `resume` shows the error's message and can only be helped by turning the live screen off and on, in this Mac's menu in the app.
+- **Any other reason**: the Mac does not start that capture again by itself. It closes the screen connections of the phones watching that stream, or the sound connections of the phones listening, and starts the capture again when a phone asks again on a new connection (`screen.start`, `screen.audio`). A phone that still wants the picture or the sound is expected to connect again and ask, waiting longer after each try that fails. The iPhone app does so for the sound a few seconds after its connection closes, and for the picture once nothing has come for 3 seconds while the app is in front and wants the picture.
 
 ## Finding Macs
 

@@ -140,10 +140,12 @@ struct ClientConnectionTests {
 
     // MARK: Waiting for hello
 
-    typealias Waiting = [(remote: String, opened: ContinuousClock.Instant)]
+    typealias Waiting = [(remote: String, opened: ContinuousClock.Instant, lan: Bool)]
     static let start = ContinuousClock.now
     static func at(_ second: Int) -> ContinuousClock.Instant { start + .seconds(second) }
-    static func from(_ remote: String, _ seconds: [Int]) -> Waiting { seconds.map { (remote: remote, opened: at($0)) } }
+    static func from(_ remote: String, _ seconds: [Int], lan: Bool = false) -> Waiting {
+        seconds.map { (remote: remote, opened: at($0), lan: lan) }
+    }
 
     @Test func aNewcomerTakesTheSlotOfTheOldestFromTheAddressHoldingTheMost() {
         // 32 wait: one address holds 8, six others hold 4 each and opened earlier.
@@ -165,6 +167,19 @@ struct ClientConnectionTests {
         let index = ClientConnection.toClose(forNewcomerFrom: "100.64.3.1", waiting: waiting)
         #expect(index.map { waiting[$0].remote } == "100.64.0.6")
         #expect(index.map { waiting[$0].opened } == Self.at(25))
+    }
+
+    @Test func aFloodFromTheLANNeverClosesAPhoneWaitingOnTheTailnet() {
+        // The phone opened first, on the tailnet; a LAN host with 31 address aliases waits with one each: every
+        // address holds one, so the phone ties for the most and is the oldest.
+        var waiting = Self.from("100.64.0.2", [0])
+        for alias in 1...31 { waiting += Self.from("192.168.1.\(alias)", [alias], lan: true) }
+        let index = ClientConnection.toClose(forNewcomerFrom: "192.168.1.40", waiting: waiting)
+        #expect(index.map { waiting[$0].lan } == true, "a LAN one goes")
+        #expect(index.map { waiting[$0].opened } == Self.at(1), "the oldest of them")
+        // Loopback counts as the tailnet does.
+        waiting[0] = (remote: "127.0.0.1", opened: Self.at(0), lan: false)
+        #expect(ClientConnection.toClose(forNewcomerFrom: "192.168.1.40", waiting: waiting).map { waiting[$0].lan } == true)
     }
 
     @Test func aNewcomerWhoseAddressIsFullClosesItsOwnOldest() {

@@ -60,8 +60,15 @@ final class ScreenService {
     private static let pointerSettle: Duration = .milliseconds(60)
     /// How often a video stream's numbers go to the log.
     private static let reportEvery: Duration = .seconds(30)
+    /// The streams that stopped by themselves while phones still watch them: what the phones are told, and which start
+    /// again by themselves.
+    private var recovery: CaptureRecovery<StreamKey>!
 
-    init() {
+    init(atTheMac: StopAtTheMac) {
+        recovery = CaptureRecovery(atTheMac: atTheMac, tell: { [weak self] key, paused in self?.tell(key, paused: paused) },
+                                   drop: { [weak self] key in self?.drop(key) },
+                                   halt: { [weak self] in self?.halt() ?? [] },
+                                   restart: { [weak self] key in await self?.revive(key) })
         pointer.onChange = { [weak self] display, position in self?.pointerMoved(position, on: display) }
         // Whoever switches Spaces (the phone, or someone at the Mac), the phones watching hear of it.
         spacesSent = Spaces.displays()
@@ -102,6 +109,7 @@ final class ScreenService {
 
     /// Ends every stream (the screen switch was turned off).
     func stopAll() {
+        recovery.reset()
         for client in clients.values {
             client.screenDisplay = nil
             client.stopScreenKeepalive()
@@ -180,6 +188,7 @@ final class ScreenService {
         viewers[key]?.remove(id)
         if watching[id] == key { watching[id] = nil }
         if let acknowledged = pacing[key]?.leave(id), !acknowledged.isEmpty { streamers[key]?.acknowledge(acknowledged) }
+        if viewers[key]?.isEmpty ?? true { recovery.left(key) }
     }
 
     private func watchJPEG(_ client: ClientConnection, display: CGDirectDisplayID, params: ScreenStartParams) async throws {
@@ -189,18 +198,34 @@ final class ScreenService {
             if let frame = streamer.latestFrame { client.sendScreenFrame(frame) }
             // The newest watcher's quality wins.
             let hiding = hiddenWindows
-            await streamer.update(maxPixels: params.maxPixels, fps: params.fps, quality: params.quality,
-                                  showsCursor: params.cursor != true, hiding: hiding)
+            if let failure = await streamer.update(maxPixels: params.maxPixels, fps: params.fps, quality: params.quality,
+                                                   showsCursor: params.cursor != true, hiding: hiding) {
+                // No capture left behind a stream the hub thinks runs: it comes back as one that stopped on its own.
+                return stopped(streamer, key, error: failure)
+            }
+            // Taken off while it restarted (a person's stop, the last phone leaving), when its `stop` had nothing to stop.
+            guard keeps(streamer, key) else {
+                if streamers[key] === streamer { streamers[key] = nil }
+                await streamer.stop()
+                return
+            }
             // The privacy screen went up or down while it restarted.
             if hiddenWindows != hiding { await streamer.refreshFilter(hiding: hiddenWindows) }
             return
         }
-        let streamer = ScreenStreamer(displayID: display)
+        try await startJPEG(key, params)
+    }
+
+    /// Starts the JPEG stream of a display its phones watch.
+    private func startJPEG(_ key: StreamKey, _ params: ScreenStartParams) async throws {
+        // Also the fallback from video, whose awaits a person's stop may have landed in.
+        guard recovery.mayStart else { throw WireError.stopped }
+        let streamer = ScreenStreamer(displayID: key.display)
         streamer.onFrame = { [weak self] frame in
             Task { @MainActor in self?.deliver(frame, to: key) }
         }
-        streamer.onStop = { [weak self, weak streamer] _ in
-            Task { @MainActor in self?.stopped(streamer, key) }
+        streamer.onStop = { [weak self, weak streamer] error in
+            Task { @MainActor in self?.stopped(streamer, key, error: error) }
         }
         streamers[key] = streamer
         let hiding = hiddenWindows
@@ -210,13 +235,14 @@ final class ScreenService {
             if streamers[key] === streamer { streamers[key] = nil }
             throw WireError.failed("The screen couldn't be captured: \(error.localizedDescription)")
         }
-        // Everyone left (or sharing was turned off) while it was starting: stop it now.
-        if streamers[key] !== streamer || viewers[key]?.isEmpty ?? true || !enabled {
+        // Everyone left, sharing was turned off or a person stopped the captures while it was starting: stop it now.
+        if !keeps(streamer, key) {
             if streamers[key] === streamer { streamers[key] = nil }
             await streamer.stop()
-        } else if hiddenWindows != hiding {
+        } else {
+            recovery.started(key)
             // The privacy screen went up or down while it was starting.
-            await streamer.refreshFilter(hiding: hiddenWindows)
+            if hiddenWindows != hiding { await streamer.refreshFilter(hiding: hiddenWindows) }
         }
     }
 
@@ -237,15 +263,27 @@ final class ScreenService {
             steer(key)
             return
         }
-        let streamer = ScreenStreamer(displayID: display, video: true)
+        do {
+            try await startVideo(key, params)
+        } catch {
+            remove(client.id, from: key)
+            throw error
+        }
+    }
+
+    /// Starts the video stream of a display its phones watch. Throws `NoVideoEncoder` if no encoder starts.
+    private func startVideo(_ key: StreamKey, _ params: ScreenStartParams) async throws {
+        guard recovery.mayStart else { throw WireError.stopped }
+        let now = ContinuousClock.now
+        let streamer = ScreenStreamer(displayID: key.display, video: true)
         streamer.onVideoFrame = { [weak self] frame in
             // The main queue keeps the frames in order: a delta frame out of order wouldn't decode.
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.deliver(frame, to: key) }
             }
         }
-        streamer.onStop = { [weak self, weak streamer] _ in
-            Task { @MainActor in self?.stopped(streamer, key) }
+        streamer.onStop = { [weak self, weak streamer] error in
+            Task { @MainActor in self?.stopped(streamer, key, error: error) }
         }
         streamers[key] = streamer
         var pace = VideoPacing(target: params.bitrate ?? VideoPacing.lowestBitrate, now: now)
@@ -259,12 +297,11 @@ final class ScreenService {
                 streamers[key] = nil
                 pacing[key] = nil
             }
-            remove(client.id, from: key)
             if error is ScreenStreamer.NoVideoEncoder { throw error }
             throw WireError.failed("The screen couldn't be captured: \(error.localizedDescription)")
         }
-        // Everyone left (or sharing was turned off) while it was starting: stop it now.
-        guard streamers[key] === streamer, !(viewers[key]?.isEmpty ?? true), enabled else {
+        // Everyone left, sharing was turned off or a person stopped the captures while it was starting: stop it now.
+        guard keeps(streamer, key) else {
             if streamers[key] === streamer {
                 streamers[key] = nil
                 pacing[key] = nil
@@ -274,9 +311,16 @@ final class ScreenService {
         }
         if let bitrate = streamer.videoBitrate { pacing[key]?.start(at: bitrate, now: .now) }
         startedEncoder(key, streamer)
+        // Before the next await: a person's stop landing in it holds the stream again, and this mustn't undo that.
+        recovery.started(key)
         // The privacy screen went up or down while it was starting.
         if hiddenWindows != hiding { await streamer.refreshFilter(hiding: hiddenWindows) }
         steer(key)
+    }
+
+    /// A stream's capture after an await: whether it runs on (`CaptureRecovery.keeps`).
+    private func keeps(_ streamer: ScreenStreamer, _ key: StreamKey) -> Bool {
+        recovery.keeps(current: streamers[key] === streamer, watched: !(viewers[key]?.isEmpty ?? true) && enabled)
     }
 
     /// A new encoder runs at the bitrate it started with, at its full frame rate and on the whole display: the UDP
@@ -296,21 +340,25 @@ final class ScreenService {
                          previous: ScreenStreamer.VideoShape) async {
         let hiding = hiddenWindows
         pacing[key]?.restarting(now: .now)
-        var started = await streamer.restart(params, hiding: hiding)
-        if !started {
+        var failure = await streamer.restart(params, hiding: hiding)
+        // Not tried with the old settings once it was taken off meanwhile.
+        if failure != nil, keeps(streamer, key) {
             let old = ScreenStartParams(displayId: params.displayId, maxPixels: previous.maxPixels, fps: previous.fps,
                                         quality: params.quality, codec: previous.codec,
                                         bitrate: pacing[key].map { $0.target }, chroma444: previous.chroma444,
                                         cursor: !previous.showsCursor)
-            started = await streamer.restart(old, hiding: hiding)
+            failure = await streamer.restart(old, hiding: hiding)
         }
-        // Everyone left while it restarted.
-        guard streamers[key] === streamer else {
+        // Everyone left, or a person stopped the captures, while it restarted.
+        guard keeps(streamer, key) else {
+            if streamers[key] === streamer { streamers[key] = nil }
             await streamer.stop()
             return
         }
-        if started, let bitrate = streamer.videoBitrate { pacing[key]?.start(at: bitrate, now: .now) }
-        if started { startedEncoder(key, streamer) }
+        // No capture left behind a stream the hub thinks runs: it comes back as one that stopped on its own.
+        if let failure { return stopped(streamer, key, error: failure) }
+        if let bitrate = streamer.videoBitrate { pacing[key]?.start(at: bitrate, now: .now) }
+        startedEncoder(key, streamer)
         if hiddenWindows != hiding { await streamer.refreshFilter(hiding: hiddenWindows) }
         steer(key)
     }
@@ -360,10 +408,51 @@ final class ScreenService {
         if drewPointer { updatePointerTracking() }
     }
 
-    /// The capture stopped on its own (a display went away).
-    private func stopped(_ streamer: ScreenStreamer?, _ key: StreamKey) {
+    /// The capture stopped by itself (the lid closed, the display slept, a person stopped it at the Mac): `recovery`
+    /// decides from the error what the phones still watching hear and whether it starts again.
+    private func stopped(_ streamer: ScreenStreamer?, _ key: StreamKey, error: Error?) {
         guard let streamer, streamers[key] === streamer else { return }
         streamers[key] = nil
+        recovery.stopped(key, error: error, watched: !(viewers[key]?.isEmpty ?? true))
+    }
+
+    /// The phones watching a stream hear that its picture is paused, and why, or that it is live again.
+    private func tell(_ key: StreamKey, paused: String?) {
+        Log.info("screen: display \(key.display) " + (paused.map { "is paused (\($0)): told its phones" } ?? "is back"))
+        guard let info = CaptureStop.streamInfo(paused: paused, video: key.video,
+                                                maxFramesPerSecond: frameRates[key]?.maximum ?? ScreenStreamer.maxVideoFPS) else {
+            return steer(key)
+        }
+        announce(info, to: key)
+    }
+
+    /// A stream stopped for a reason that isn't known to pass: its phones' connections close, and each asks again.
+    private func drop(_ key: StreamKey) {
+        Log.info("screen: display \(key.display) stopped: its phones ask again")
+        for client in (viewers[key] ?? []).compactMap({ clients[$0] }) { client.close() }
+    }
+
+    /// A person stopped a capture at the Mac: every stream stops, its phones still watching. Taken off `streamers`
+    /// first, so neither its end nor a start still under way reads as a stop of its own. Returns those phones watch.
+    private func halt() -> [StreamKey] {
+        let running = streamers
+        streamers.removeAll()
+        for streamer in running.values { Task { await streamer.stop() } }
+        return running.keys.filter { !(viewers[$0]?.isEmpty ?? true) }
+    }
+
+    /// A display may be back (the Mac or its screens woke, the displays changed, the lid opened): a stream that had
+    /// nothing to capture starts again.
+    func displaysMayBeBack() {
+        recovery.retry()
+    }
+
+    /// Starts a stream that stopped by itself again, with the settings of a phone watching it. Its phones keep their
+    /// place: the picture comes back from a keyframe.
+    private func revive(_ key: StreamKey) async {
+        guard streamers[key] == nil,
+              let params = viewers[key]?.lazy.compactMap({ self.clients[$0]?.screenSettings }).first else { return }
+        if key.video { try? await startVideo(key, params) } else { try? await startJPEG(key, params) }
     }
 
     private func deliver(_ frame: Data, to key: StreamKey) {
@@ -597,6 +686,8 @@ final class ScreenService {
     func mediaStarted(_ client: ClientConnection) {
         guard clients[client.id] === client, let key = watching[client.id] else { return }
         client.stopScreenKeepalive()
+        // A phone back on UDP while its stream is down (it woke with the Mac): try now rather than at the next sign.
+        if streamers[key] == nil { recovery.retry() }
         guard key.video else { return }
         pacing[key]?.resume(client.id, now: .now)
         steer(key)

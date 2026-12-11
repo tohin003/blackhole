@@ -20,6 +20,17 @@ final class AudioService {
     /// Opus over UDP.
     private var opusListeners: [UUID: ClientConnection] = [:]
     private let outputs = AudioOutputs()
+    /// The capture when it stopped by itself while phones still listen: whether it starts again by itself.
+    private var recovery: CaptureRecovery<String>!
+    private static let key = "sound"
+
+    init(atTheMac: StopAtTheMac) {
+        recovery = CaptureRecovery(atTheMac: atTheMac,
+                                   tell: { _, paused in Log.info(paused.map { "sound: paused (\($0))" } ?? "sound: back") },
+                                   drop: { [weak self] _ in self?.drop() },
+                                   halt: { [weak self] in self?.halt() ?? [] },
+                                   restart: { [weak self] _ in await self?.revive() })
+    }
 
     /// Follows the live screen's switch: while it's off, no sound is captured either.
     var enabled = true {
@@ -77,36 +88,38 @@ final class AudioService {
         return format
     }
 
-    /// The capture, started if it isn't running.
+    /// The capture, started if it isn't running. Every caller waiting on one start gets the answer decided once it ends.
     private func capture() async throws -> AudioStreamer {
         if let streamer { return streamer }
         if let starting { return try await starting.value }
+        guard recovery.mayStart else { throw WireError.stopped }
         let streamer = AudioStreamer(outputs: outputs)
         streamer.onPackets = { [weak self] packets in
             Task { @MainActor in self?.deliver(packets) }
         }
-        streamer.onStop = { [weak self, weak streamer] _ in
-            Task { @MainActor in self?.stopped(streamer) }
+        streamer.onStop = { [weak self, weak streamer] error in
+            Task { @MainActor in self?.stopped(streamer, error: error) }
         }
         let start = Task {
-            try await streamer.start()
+            do {
+                try await streamer.start()
+            } catch {
+                if let wire = error as? WireError { throw wire }
+                throw WireError.failed("The Mac's sound couldn't be captured: \(error.localizedDescription)")
+            }
+            // Everyone left, the live screen was turned off, or a person stopped a capture at the Mac (`halt` sees no
+            // `streamer` yet) while it started. Nothing else holds a start, so it is always the current one.
+            guard recovery.keeps(current: true, watched: enabled && everyone) else {
+                await streamer.stop()
+                throw recovery.mayStart ? WireError.failed("The Mac's sound was turned off.") : WireError.stopped
+            }
+            self.streamer = streamer
+            recovery.started(Self.key)
             return streamer
         }
         starting = start
         defer { starting = nil }
-        do {
-            _ = try await start.value
-            // Everyone left, or the live screen was turned off, while it started.
-            guard enabled, everyone else {
-                await streamer.stop()
-                throw WireError(code: "stopped", message: "The Mac's sound was turned off.")
-            }
-            self.streamer = streamer
-            return streamer
-        } catch {
-            if let wire = error as? WireError { throw wire }
-            throw WireError.failed("The Mac's sound couldn't be captured: \(error.localizedDescription)")
-        }
+        return try await start.value
     }
 
     func stopListening(client: ClientConnection) {
@@ -133,20 +146,56 @@ final class AudioService {
     }
 
     private func stopCapture() {
+        recovery.reset()
         guard let streamer else { return }
         self.streamer = nil
         Task { await streamer.stop() }
     }
 
-    /// The capture ended on its own: closing the phones' sound connections makes them ask again.
-    private func stopped(_ streamer: AudioStreamer?) {
+    /// The capture ended by itself: `recovery` decides from the error whether it starts again (the lid closed, the
+    /// display slept: ScreenCaptureKit captures sound only with a display), stays stopped (a person stopped it at the
+    /// Mac), or its phones ask again. The phones stay listening meanwhile.
+    private func stopped(_ streamer: AudioStreamer?, error: Error?) {
         guard let streamer, streamer === self.streamer else { return }
         self.streamer = nil
+        recovery.stopped(Self.key, error: error, watched: everyone)
+    }
+
+    /// A person stopped a capture at the Mac: the sound stops, its phones still listening. Taken off `streamer` first,
+    /// so its end doesn't read as a stop of its own. Returns it if phones listen.
+    private func halt() -> [String] {
+        guard let streamer else { return [] }
+        self.streamer = nil
+        Task { await streamer.stop() }
+        return everyone ? [Self.key] : []
+    }
+
+    /// Closing the phones' sound connections makes them ask again.
+    private func drop() {
         let gone = listeners.values.map(\.client) + Array(opusListeners.values)
         listeners.removeAll()
         opusListeners.removeAll()
         outputs.removeAll()
         for client in gone { client.close() }
+    }
+
+    /// A display may be back: a capture that had nothing to capture starts again.
+    func displaysMayBeBack() {
+        recovery.retry()
+    }
+
+    /// A phone's person asked for the live screen again (`screen.start`): a capture a person stopped at the Mac starts
+    /// again too.
+    func liveScreenAsked() {
+        recovery.asked(Self.key)
+    }
+
+    /// Starts the capture again. Opus over UDP carries on from a new encoder; a phone taking AAC over the WebSocket has
+    /// its sound connection closed, so it asks again and gets the new encoder's format.
+    private func revive() async {
+        guard streamer == nil, (try? await capture()) != nil else { return }
+        // Each close goes through `stopListening`, which stops the capture if nobody is left.
+        for listener in Array(listeners.values) { listener.client.close() }
     }
 
     /// One codec's packets to the phones taking it: as a timed message to those that asked for capture times, as the

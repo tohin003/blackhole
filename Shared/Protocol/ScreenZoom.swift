@@ -40,12 +40,22 @@ nonisolated public struct ScreenViewportParams: Codable, Sendable, Equatable {
 
 /// `screen.stream`, from the hub to a phone watching video: the frame rate the capture runs at now, which follows the
 /// link and how much of the screen moves, and the most it runs at (the display's refresh rate, or what was asked for).
+/// `paused` is nil while frames flow. `"noDisplay"`: the Mac has no display to capture right now (lid closed, display
+/// asleep); the hub starts the capture again by itself and sends the event again without it once frames flow again.
+/// `"stopped"`: someone stopped the capture at the Mac (macOS's own screen-recording control). It does not resume by
+/// itself, and `screen.start` and `screen.audio` fail with `WireError.stopped` until the phone's person starts it again
+/// (`screen.start` with `resume`) or the live screen is turned off and on. A phone shows that instead of a frozen frame,
+/// and treats a value it does not know as paused.
 nonisolated public struct ScreenStreamInfo: Codable, Sendable, Equatable {
     public var framesPerSecond: Int
     public var maxFramesPerSecond: Int
+    public var paused: String?
 
-    public init(framesPerSecond: Int, maxFramesPerSecond: Int) {
+    public static let pausedNoDisplay = "noDisplay"
+
+    public init(framesPerSecond: Int, maxFramesPerSecond: Int, paused: String? = nil) {
         self.framesPerSecond = framesPerSecond
         self.maxFramesPerSecond = maxFramesPerSecond
+        self.paused = paused
     }
 }

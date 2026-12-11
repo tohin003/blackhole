@@ -43,12 +43,18 @@ extension Hub {
                                                  sleepRequested: sleepRequested, displayInUse: power.displayInUse),
                                            wasPaused: stayAwake.batteryPaused)
         power.watchBatteryLevel = stayAwake.active && !power.power.onAC
-        // Never on a Mac without a lid; while unarmed, only when asked to try again.
-        if power.lidClosed != nil, retry || (stayAwake.disableSleep != sleepAsked && sleepArmed != false) {
+        if let closed = power.lidClosed, closed != loggedLid {
+            if loggedLid != nil { Log.info(stayAwake.lidLine(closed: closed, enabled: config.stayAwake)) }
+            loggedLid = closed
+        }
+        if StayAwakePolicy.runsPmset(lidClosed: power.lidClosed, retry: retry, wanted: stayAwake.disableSleep,
+                                     asked: sleepAsked, armed: sleepArmed) {
             sleepAsked = stayAwake.disableSleep
             setSleepDisabled(stayAwake.disableSleep)
         }
-        lidMute.update(mute: stayAwake.muteOutput, outputs: SystemSoundOutputs())
+        lidMute.update(mute: stayAwake.muteOutput, outputs: SystemSoundOutputs(),
+                       ending: stayAwake.muteEnds(lidClosed: power.lidClosed, displayInUse: power.displayInUse,
+                                                  enabled: config.stayAwake))
         broadcastHubIfMoved()
     }
 
@@ -64,7 +70,8 @@ extension Hub {
             if !ok, self.sleepArmed != false {
                 Log.warn("stay awake: sudo won't run pmset without a password: run scripts/enable-lid-awake.sh once")
             }
-            if ok { self.sleepApplied = disabled }
+            // Refused (the rule was removed): what the power manager reports is what holds now.
+            self.sleepApplied = ok ? disabled : nil
             self.sleepArmed = ok
             self.updateStayAwake()
         }
@@ -114,12 +121,20 @@ extension Hub {
     }
 
     private func letGo() {
-        MacInput.mac.letGo()
-        curtain.hide()
-        if power.lidClosed != nil, sleepApplied == true || MacPower.sleepDisabled == true {
+        let wasHub = tookOver
+        tookOver = false
+        if wasHub {
+            MacInput.mac.letGo()
+            curtain.hide()
+        }
+        // Read here: `power` starts with the hub, and a copy still starting may quit too.
+        if HubTakeover.letGoGivesSleepBack(tookOver: wasHub, announced: announced, madeWay: madeWay,
+                                           hasLid: MacPower.readLid() != nil,
+                                           sleepOff: sleepApplied == true || MacPower.sleepDisabled == true) {
             let ok = MacPower.setSleepDisabledNow(false)
             Log.info(ok ? "stay awake: normal sleep is back as the hub stops" : "stay awake: couldn't give normal sleep back")
         }
-        lidMute.update(mute: false, outputs: SystemSoundOutputs())
+        guard wasHub else { return }
+        lidMute.update(mute: false, outputs: SystemSoundOutputs(), ending: "the hub stops")
     }
 }

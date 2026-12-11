@@ -57,4 +57,30 @@ struct StayAwakePolicy: Equatable {
                                muteOutput: active && input.lidClosed == true && !input.displayInUse,
                                batteryPaused: paused, note: note)
     }
+
+    /// The log's line when the lid closes or opens: whether sleep is switched off, and why not when it isn't.
+    func lidLine(closed: Bool, enabled: Bool) -> String {
+        let lid = closed ? "lid closed" : "lid opened"
+        if active { return "stay awake: \(lid); lid-close sleep is switched off" }
+        return "stay awake: \(lid); sleep is normal: \(whyNormal(enabled: enabled))"
+    }
+
+    /// What ends the lid's mute when it isn't wanted any more, for the log (`LidMute`): the lid opened, or, with the
+    /// lid still closed, what holds the mute back.
+    func muteEnds(lidClosed: Bool?, displayInUse: Bool, enabled: Bool) -> String {
+        guard lidClosed == true else { return "the lid is open" }
+        if active, displayInUse { return "the lid is still closed, but a display is in use" }
+        return "the lid is still closed, but sleep is normal: \(whyNormal(enabled: enabled))"
+    }
+
+    private func whyNormal(enabled: Bool) -> String {
+        enabled ? note ?? "nothing holds it back" : "the setting is off"
+    }
+
+    /// Whether the hub runs pmset now: never on a Mac without a lid; when the decision changed, unless the last try
+    /// was refused; and always when asked to try again (at start, the setting changed, the menu opened while unarmed,
+    /// the setup rule's folder changed), as only pmset's answer tells whether the rule is there.
+    static func runsPmset(lidClosed: Bool?, retry: Bool, wanted: Bool, asked: Bool?, armed: Bool?) -> Bool {
+        lidClosed != nil && (retry || (wanted != asked && armed != false))
+    }
 }

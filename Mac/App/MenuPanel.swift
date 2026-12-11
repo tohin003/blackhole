@@ -11,18 +11,22 @@ struct MenuPanel: View {
         VStack(alignment: .leading, spacing: 14) {
             header
             Divider()
-            lock
-            if hub.power.lidClosed != nil {
-                stayAwake
-            }
-            if !ScreenService.screenRecordingAllowed || !InputInjector.trusted {
+            // Until an older copy has gone and the settings are loaded, nothing here may change them or the Mac.
+            Group {
+                lock
+                if hub.power.lidClosed != nil {
+                    stayAwake
+                }
+                if !ScreenService.screenRecordingAllowed || !InputInjector.trusted {
+                    Divider()
+                    permissions
+                }
                 Divider()
-                permissions
+                RenewalSection(hub: hub)
+                Divider()
+                devices
             }
-            Divider()
-            RenewalSection(hub: hub)
-            Divider()
-            devices
+            .disabled(!hub.tookOver)
             Divider()
             footer
         }
@@ -47,6 +51,8 @@ struct MenuPanel: View {
     }
 
     private var connectionLine: String {
+        if !hub.tookOver { return "Starting…" }
+        if let problem = hub.serverProblem { return problem }
         if !hub.connectedDevices.isEmpty { return "Connected: \(hub.connectedDevices.joined(separator: ", "))" }
         if hub.tailnet.ipv4 != nil { return "No phone connected" }
         return "Tailscale is off: only this Mac can connect"
@@ -180,6 +186,7 @@ struct MenuPanel: View {
                 copied = true
             }
             .help("Paste it into Blackhole on your iPhone to connect a device that isn't on your Tailscale account.")
+            .disabled(!hub.tookOver)
             Spacer()
             Button("Logs", systemImage: "doc.text.magnifyingglass") {
                 NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Blackhole"))

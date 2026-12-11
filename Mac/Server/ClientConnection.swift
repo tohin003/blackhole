@@ -31,16 +31,18 @@ final class ClientConnection {
     /// Connections waiting for their hello may hold at most `waitingLimit` in all and `waitingPerAddress` from one
     /// address (a phone opens three), so what they cost stays bounded. A newcomer is never turned away for it, or
     /// strangers could keep the owner out: the one closed to make room is the oldest of its own address when that is
-    /// full, otherwise the oldest of the address that holds the most. Nil while there is room; otherwise its index in
-    /// `waiting`.
+    /// full, otherwise the oldest of the address that holds the most, among those that came from the LAN (`lan`: by the
+    /// listener they arrived on) while any did, so a host on the LAN with many addresses can't push out a phone waiting
+    /// on the tailnet or this Mac. Nil while there is room; otherwise its index in `waiting`.
     static func toClose(forNewcomerFrom remote: String,
-                        waiting: [(remote: String, opened: ContinuousClock.Instant)]) -> Int? {
+                        waiting: [(remote: String, opened: ContinuousClock.Instant, lan: Bool)]) -> Int? {
         let own = waiting.indices.filter { waiting[$0].remote == remote }
         let candidates: [Int]
         if own.count >= waitingPerAddress {
             candidates = own
         } else if waiting.count >= waitingLimit {
-            let byAddress = Dictionary(grouping: waiting.indices, by: { waiting[$0].remote }).values
+            let lan = waiting.indices.filter { waiting[$0].lan }
+            let byAddress = Dictionary(grouping: lan.isEmpty ? Array(waiting.indices) : lan, by: { waiting[$0].remote }).values
             let most = byAddress.map(\.count).max() ?? 0
             candidates = byAddress.filter { $0.count == most }.flatMap { $0 }
         } else {

@@ -102,15 +102,15 @@ struct StayAwakeTests {
         var mute = lidMute()
         defer { try? FileManager.default.removeItem(atPath: (mute.marker as NSString).deletingLastPathComponent) }
         let outputs = Outputs(current: "BuiltInSpeakers", ["BuiltInSpeakers": false, "Headphones": false])
-        mute.update(mute: true, outputs: outputs, log: { _ in })
+        mute.update(mute: true, outputs: outputs, ending: "the lid is open", log: { _ in })
         #expect(outputs.mutes["BuiltInSpeakers"] == true && mute.taken == "BuiltInSpeakers")
         // Headphones plugged in to listen while the lid is closed become the default: left alone.
         outputs.current = "Headphones"
-        mute.update(mute: true, outputs: outputs, log: { _ in })
+        mute.update(mute: true, outputs: outputs, ending: "the lid is open", log: { _ in })
         #expect(outputs.mutes["Headphones"] == false)
         // The person mutes the headphones themselves; the lid opens: only the speakers it muted come back.
         outputs.mutes["Headphones"] = true
-        mute.update(mute: false, outputs: outputs, log: { _ in })
+        mute.update(mute: false, outputs: outputs, ending: "the lid is open", log: { _ in })
         #expect(outputs.mutes == ["BuiltInSpeakers": false, "Headphones": true])
         #expect(mute.taken == nil)
     }
@@ -119,16 +119,16 @@ struct StayAwakeTests {
         var mute = lidMute()
         defer { try? FileManager.default.removeItem(atPath: (mute.marker as NSString).deletingLastPathComponent) }
         let outputs = Outputs(current: "BuiltInSpeakers", ["BuiltInSpeakers": true, "Headphones": false])
-        mute.update(mute: true, outputs: outputs, log: { _ in })
+        mute.update(mute: true, outputs: outputs, ending: "the lid is open", log: { _ in })
         #expect(mute.taken == nil)
         // A later decision while the lid stays closed (the power source changed) with headphones now the default.
         outputs.current = "Headphones"
-        mute.update(mute: true, outputs: outputs, log: { _ in })
+        mute.update(mute: true, outputs: outputs, ending: "the lid is open", log: { _ in })
         #expect(outputs.mutes == ["BuiltInSpeakers": true, "Headphones": false])
-        mute.update(mute: false, outputs: outputs, log: { _ in })
+        mute.update(mute: false, outputs: outputs, ending: "the lid is open", log: { _ in })
         #expect(outputs.mutes == ["BuiltInSpeakers": true, "Headphones": false], "nothing was taken, nothing given")
         // The next closing decides afresh.
-        mute.update(mute: true, outputs: outputs, log: { _ in })
+        mute.update(mute: true, outputs: outputs, ending: "the lid is open", log: { _ in })
         #expect(outputs.mutes["Headphones"] == true)
     }
 
@@ -136,20 +136,20 @@ struct StayAwakeTests {
         var first = lidMute()
         defer { try? FileManager.default.removeItem(atPath: (first.marker as NSString).deletingLastPathComponent) }
         let outputs = Outputs(current: "BuiltInSpeakers", ["BuiltInSpeakers": false, "Display": false])
-        first.update(mute: true, outputs: outputs, log: { _ in })
+        first.update(mute: true, outputs: outputs, ending: "the lid is open", log: { _ in })
         // The next hub starts with the lid open and a display's speakers as the default.
         outputs.current = "Display"
         var next = LidMute(marker: first.marker)
-        next.update(mute: false, outputs: outputs, log: { _ in })
+        next.update(mute: false, outputs: outputs, ending: "the lid is open", log: { _ in })
         #expect(outputs.mutes == ["BuiltInSpeakers": false, "Display": false])
         // A hub mutes the display's speakers and crashes; the next starts with the lid still closed: it doesn't mute
         // again on top, and gives back what the crashed one took when the lid opens.
         var crashed = LidMute(marker: first.marker)
-        crashed.update(mute: true, outputs: outputs, log: { _ in })
+        crashed.update(mute: true, outputs: outputs, ending: "the lid is open", log: { _ in })
         next = LidMute(marker: first.marker)
-        next.update(mute: true, outputs: outputs, log: { _ in })
+        next.update(mute: true, outputs: outputs, ending: "the lid is open", log: { _ in })
         #expect(outputs.mutes == ["BuiltInSpeakers": false, "Display": true])
-        next.update(mute: false, outputs: outputs, log: { _ in })
+        next.update(mute: false, outputs: outputs, ending: "the lid is open", log: { _ in })
         #expect(outputs.mutes == ["BuiltInSpeakers": false, "Display": false])
     }
 
@@ -157,28 +157,121 @@ struct StayAwakeTests {
         var mute = lidMute()
         defer { try? FileManager.default.removeItem(atPath: (mute.marker as NSString).deletingLastPathComponent) }
         let outputs = Outputs(current: "BuiltInSpeakers", ["BuiltInSpeakers": false])
-        mute.update(mute: true, outputs: outputs, log: { _ in })
+        mute.update(mute: true, outputs: outputs, ending: "the lid is open", log: { _ in })
         // A phone unmutes while the lid is closed: the hub doesn't mute again, and doesn't touch it when the lid opens.
         mute.handOver("BuiltInSpeakers")
         outputs.mutes["BuiltInSpeakers"] = false
-        mute.update(mute: true, outputs: outputs, log: { _ in })
+        mute.update(mute: true, outputs: outputs, ending: "the lid is open", log: { _ in })
         #expect(outputs.mutes["BuiltInSpeakers"] == false)
         outputs.mutes["BuiltInSpeakers"] = true
-        mute.update(mute: false, outputs: outputs, log: { _ in })
+        mute.update(mute: false, outputs: outputs, ending: "the lid is open", log: { _ in })
         #expect(outputs.mutes["BuiltInSpeakers"] == true)
+    }
+
+    @Test func everyLidMuteOutcomeIsOneLineAndNothingRepeats() {
+        var mute = lidMute()
+        defer { try? FileManager.default.removeItem(atPath: (mute.marker as NSString).deletingLastPathComponent) }
+        var lines: [String] = []
+        let outputs = Outputs(current: "BuiltInSpeakers", ["BuiltInSpeakers": true])
+        // Already muted: left, said once, however often the hub decides again while the lid stays closed.
+        for _ in 0..<3 { mute.update(mute: true, outputs: outputs, ending: "the lid is open", log: { lines.append($0) }) }
+        #expect(lines == ["stay awake: the lid is closed; the speakers were already muted (or can't be), so they're left as they are"])
+        // The lid opens: said once, and nothing more while it stays open.
+        for _ in 0..<3 { mute.update(mute: false, outputs: outputs, ending: "the lid is open", log: { lines.append($0) }) }
+        #expect(lines.count == 2 && lines[1].hasPrefix("stay awake: the lid is open; the speakers stay as they are"))
+        // No output at all.
+        outputs.current = nil
+        lines = []
+        for _ in 0..<2 { mute.update(mute: true, outputs: outputs, ending: "the lid is open", log: { lines.append($0) }) }
+        #expect(lines == ["stay awake: the lid is closed; there is no sound output to mute"])
+        // Muted, then the device is unplugged before the lid opens: nothing to give back, said once.
+        mute.update(mute: false, outputs: outputs, ending: "the lid is open", log: { _ in })
+        outputs.current = "Headphones"
+        outputs.mutes = ["Headphones": false]
+        lines = []
+        mute.update(mute: true, outputs: outputs, ending: "the lid is open", log: { lines.append($0) })
+        outputs.mutes = [:]
+        for _ in 0..<2 { mute.update(mute: false, outputs: outputs, ending: "the lid is open", log: { lines.append($0) }) }
+        #expect(lines == ["stay awake: the lid is closed, so the speakers are muted",
+                          "stay awake: the lid is open; the speakers it muted are gone, so there is nothing to give back"])
+        // The usual open gives back, in one line.
+        outputs.mutes = ["Headphones": false]
+        lines = []
+        mute.update(mute: true, outputs: outputs, ending: "the lid is open", log: { lines.append($0) })
+        for _ in 0..<2 { mute.update(mute: false, outputs: outputs, ending: "the lid is open", log: { lines.append($0) }) }
+        #expect(lines == ["stay awake: the lid is closed, so the speakers are muted",
+                          "stay awake: the lid is open; the speakers are back as they were"])
+    }
+
+    @Test func theLidLineSaysWhatStayAwakeDecided() {
+        #expect(decide(lid: true).lidLine(closed: true, enabled: true) == "stay awake: lid closed; lid-close sleep is switched off")
+        #expect(decide(lid: false).lidLine(closed: false, enabled: true) == "stay awake: lid opened; lid-close sleep is switched off")
+        #expect(decide(armed: false, lid: true).lidLine(closed: true, enabled: true)
+            == "stay awake: lid closed; sleep is normal: Needs one-time setup on the Mac")
+        #expect(decide(enabled: false, lid: true).lidLine(closed: true, enabled: false)
+            == "stay awake: lid closed; sleep is normal: the setting is off")
+        #expect(decide(lid: true, power: Self.battery(5)).lidLine(closed: true, enabled: true)
+            == "stay awake: lid closed; sleep is normal: Paused: battery under 10%")
+    }
+
+    @Test func theMuteEndingWithTheLidStillClosedIsNotLoggedAsTheLidOpening() {
+        // Each way the mute ends while the lid stays closed, as the hub words it.
+        let battery = decide(lid: true, power: Self.battery(5))
+        #expect(battery.muteEnds(lidClosed: true, displayInUse: false, enabled: true)
+            == "the lid is still closed, but sleep is normal: Paused: battery under 10%")
+        #expect(decide(lid: true, display: true).muteEnds(lidClosed: true, displayInUse: true, enabled: true)
+            == "the lid is still closed, but a display is in use")
+        #expect(decide(lid: true, sleeping: true).muteEnds(lidClosed: true, displayInUse: false, enabled: true)
+            == "the lid is still closed, but sleep is normal: Paused: the Mac is going to sleep")
+        #expect(decide(enabled: false, lid: true).muteEnds(lidClosed: true, displayInUse: false, enabled: false)
+            == "the lid is still closed, but sleep is normal: the setting is off")
+        #expect(decide(lid: false).muteEnds(lidClosed: false, displayInUse: false, enabled: true) == "the lid is open")
+
+        // The battery floor ends the mute with the lid closed: the line says so, and nowhere that the lid opened.
+        var mute = lidMute()
+        defer { try? FileManager.default.removeItem(atPath: (mute.marker as NSString).deletingLastPathComponent) }
+        var lines: [String] = []
+        let outputs = Outputs(current: "BuiltInSpeakers", ["BuiltInSpeakers": false])
+        mute.update(mute: true, outputs: outputs, ending: "the lid is open", log: { lines.append($0) })
+        let ending = battery.muteEnds(lidClosed: true, displayInUse: false, enabled: true)
+        mute.update(mute: battery.muteOutput, outputs: outputs, ending: ending, log: { lines.append($0) })
+        #expect(lines == ["stay awake: the lid is closed, so the speakers are muted",
+                          "stay awake: the lid is still closed, but sleep is normal: Paused: battery under 10%; "
+                              + "the speakers are back as they were"])
+        #expect(!lines.contains { $0.contains("lid is open") })
+        // The hub quitting with nothing of the lid's to give back.
+        outputs.mutes["BuiltInSpeakers"] = true
+        lines = []
+        mute.update(mute: true, outputs: outputs, ending: "the lid is open", log: { lines.append($0) })
+        mute.update(mute: false, outputs: outputs, ending: "the hub stops", log: { lines.append($0) })
+        #expect(lines.last == "stay awake: the hub stops; the speakers stay as they are, with nothing of the lid's to give back")
+    }
+
+    @Test func theHubAsksPmsetAgainWhenToldTo() {
+        // Unarmed (the last try was refused): a changed decision alone doesn't run pmset, a retry does: at start, a
+        // setting changed, the menu opened, or the setup rule's folder changed.
+        #expect(!StayAwakePolicy.runsPmset(lidClosed: false, retry: false, wanted: true, asked: false, armed: false))
+        #expect(StayAwakePolicy.runsPmset(lidClosed: false, retry: true, wanted: true, asked: true, armed: false))
+        // Armed: whenever the decision changes, and not again while it holds.
+        #expect(StayAwakePolicy.runsPmset(lidClosed: true, retry: false, wanted: false, asked: true, armed: true))
+        #expect(!StayAwakePolicy.runsPmset(lidClosed: true, retry: false, wanted: true, asked: true, armed: true))
+        // Not tried yet: the first decision runs it.
+        #expect(StayAwakePolicy.runsPmset(lidClosed: false, retry: false, wanted: true, asked: nil, armed: nil))
+        // A Mac without a lid: never.
+        #expect(!StayAwakePolicy.runsPmset(lidClosed: nil, retry: true, wanted: true, asked: nil, armed: true))
     }
 
     @Test func aPhoneSettingAnotherOutputsMuteLeavesTheLidsToGiveBack() {
         var mute = lidMute()
         defer { try? FileManager.default.removeItem(atPath: (mute.marker as NSString).deletingLastPathComponent) }
         let outputs = Outputs(current: "BuiltInSpeakers", ["BuiltInSpeakers": false, "Headphones": false])
-        mute.update(mute: true, outputs: outputs, log: { _ in })
+        mute.update(mute: true, outputs: outputs, ending: "the lid is open", log: { _ in })
         // Headphones become the default and a phone mutes them: the speakers' mute is still the lid's.
         outputs.current = "Headphones"
         outputs.mutes["Headphones"] = true
         mute.handOver("Headphones")
         #expect(mute.taken == "BuiltInSpeakers")
-        mute.update(mute: false, outputs: outputs, log: { _ in })
+        mute.update(mute: false, outputs: outputs, ending: "the lid is open", log: { _ in })
         #expect(outputs.mutes == ["BuiltInSpeakers": false, "Headphones": true])
     }
 }

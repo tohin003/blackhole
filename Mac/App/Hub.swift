@@ -1,6 +1,7 @@
 import AppKit
 import LocalAuthentication
 import Network
+import notify
 import Observation
 import UserNotifications
 
@@ -13,8 +14,10 @@ final class Hub {
     private(set) var config = HubConfig()
     let token: String
     let tailnet = TailnetGuard()
-    let screen = ScreenService()
-    let audio = AudioService()
+    /// A person's Stop at the Mac, for the picture and the sound.
+    let stopAtTheMac: StopAtTheMac
+    let screen: ScreenService
+    let audio: AudioService
     /// The picture and sound over UDP, for phones that set it up.
     @ObservationIgnored let media = MediaTransport()
     @ObservationIgnored let curtain = PrivacyCurtain()
@@ -33,8 +36,18 @@ final class Hub {
     /// The phone asked the Mac to sleep: stay-awake lets go until it wakes.
     @ObservationIgnored var sleepRequested = false
     @ObservationIgnored var quitSources: [DispatchSourceSignal] = []
+    /// No older copy runs any more and this one has started: it owns the settings, sleep, the mute, the lock and the
+    /// keys, and lets go of them as it quits. Until then the menu and the settings change nothing; one that quits before
+    /// holds none of them, but may give sleep back (`HubTakeover.letGoGivesSleepBack`).
+    var tookOver = false
+    /// It quits because a newer copy asked: that one sets sleep as it decides.
+    @ObservationIgnored var madeWay = false
+    /// It told the running copies it started: those that heard left sleep to it, also if it quits before taking over.
+    @ObservationIgnored var announced = false
     /// The mute while the lid is closed, which gives back exactly what it took.
     @ObservationIgnored var lidMute = LidMute(marker: HubPaths.lidMuted)
+    /// The lid as the log last told it (nil: not yet, at start).
+    @ObservationIgnored var loggedLid: Bool?
     /// The Mac's own output volume and mute.
     @ObservationIgnored private let output = OutputWatch()
     @ObservationIgnored private var outputPending = false
@@ -51,18 +64,98 @@ final class Hub {
     /// minute while a renewal runs.
     @ObservationIgnored private var renewalWatch: DispatchSourceFileSystemObject?
     @ObservationIgnored private var renewalRecheck: Task<Void, Never>?
+    /// Where the one-time setup puts its sudo rule (`scripts/enable-lid-awake.sh`); world-readable, so it can be watched.
+    static let sudoersFolder = "/private/etc/sudoers.d"
+    @ObservationIgnored private var sudoersWatch: FolderWatch?
     private(set) var connectedDevices: [String] = []
     private(set) var listening: [String] = []
+    /// Why the hub can't listen (another program holds its port), for the menu.
+    private(set) var serverProblem: String?
     /// The iPhone app's signing (renew.sh's state), read again whenever its folder changes.
     private(set) var renewal: RenewalInfo?
 
     init() {
         HubPaths.prepare()
         token = PairingToken.loadOrCreate()
+        let stopAtTheMac = StopAtTheMac()
+        self.stopAtTheMac = stopAtTheMac
+        screen = ScreenService(atTheMac: stopAtTheMac)
+        audio = AudioService(atTheMac: stopAtTheMac)
     }
 
+    /// Makes way for a newer hub from now on, asks an older one to make way for this one (`HubTakeover`), and once it
+    /// has gone, starts.
     func start() {
         watchForQuit()
+        let me = getpid()
+        guard let bundleID = Bundle.main.bundleIdentifier else { return begin() }
+        let name = HubTakeover.notification(bundleID: bundleID)
+        var token: Int32 = 0
+        let status = notify_register_dispatch(name, &token, .main) { [weak self] token in
+            var announced: UInt64 = 0
+            notify_get_state(token, &announced)
+            guard HubTakeover.makesWay(me: me, announced: announced, isHub: { Self.isRunningCopy($0, bundleID: bundleID) })
+            else { return }
+            Log.info("hub: a newer Blackhole started (process \(announced)): this one quits")
+            MainActor.assumeIsolated {
+                self?.madeWay = true
+                NSApp.terminate(nil)
+            }
+        }
+        if status == NOTIFY_STATUS_OK {
+            notify_set_state(token, UInt64(me))
+            notify_post(name)
+            announced = true
+        } else {
+            Log.warn("hub: couldn't register for \(name) (\(status)): a newer copy will end this one with a signal")
+        }
+        Task { [weak self] in
+            await self?.makeWay(bundleID: bundleID, me: me)
+            self?.begin()
+        }
+    }
+
+    /// Whether `pid` is a running copy of this app, started by this user.
+    nonisolated private static func isRunningCopy(_ pid: Int32, bundleID: String) -> Bool {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_uid == getuid() else { return false }
+        return NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == bundleID
+    }
+
+    /// Waits for the copies that ran when it asked to quit, ending those that don't (`HubTakeover.next`).
+    private func makeWay(bundleID: String, me: pid_t) async {
+        func running() -> [Int32] {
+            NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).map(\.processIdentifier).filter { $0 != me }
+        }
+        func named(_ pids: [Int32]) -> String { "process " + pids.map(String.init).joined(separator: ", ") }
+        let asked = ContinuousClock.now
+        var signalled: [Int32: Int32] = [:]
+        let first = running()
+        if !first.isEmpty { Log.info("hub: another Blackhole is running (\(named(first))): asking it to quit") }
+        while true {
+            let others = running()
+            switch HubTakeover.next(older: first, running: others, waited: .now - asked, signalled: signalled) {
+            case .takeOver:
+                let left = first.filter(others.contains)
+                if !left.isEmpty { Log.warn("hub: \(named(left)) still runs: starting anyway") }
+                return
+            case .wait:
+                // Only while an older copy is quitting, for at most `HubTakeover`'s few seconds.
+                try? await Task.sleep(for: .milliseconds(100))
+            case .terminate(let pids):
+                pids.forEach { Darwin.kill($0, SIGTERM); signalled[$0] = SIGTERM }
+                Log.warn("hub: \(named(pids)) didn't quit when asked: sent it SIGTERM")
+            case .kill(let pids):
+                pids.forEach { Darwin.kill($0, SIGKILL); signalled[$0] = SIGKILL }
+                Log.warn("hub: \(named(pids)) still runs: ended it")
+            }
+        }
+    }
+
+    /// Starts serving: after any older copy has let go.
+    private func begin() {
+        tookOver = true
         // A hub that crashed or was killed with the privacy screen up may have left the displays black.
         if let given = DisplayBlackout.recover(output: SystemDisplayOutput(), markerPath: DisplayBlackout.markerPath), given > 0 {
             Log.warn("privacy screen: gave back \(given) display(s) that an earlier hub left black")
@@ -96,8 +189,20 @@ final class Hub {
         config.save()
         tailnet.allowLAN = config.listenOnLAN
 
-        power.onChange = { [weak self] in self?.updateStayAwake() }
+        power.onChange = { [weak self] in
+            self?.updateStayAwake()
+            self?.displaysMayBeBack()
+        }
         power.start()
+        // A capture that stopped on its own (the lid closed, the display slept) starts again once a display is back.
+        let signs = [(NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification),
+                     (NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidWakeNotification),
+                     (NotificationCenter.default, NSApplication.didChangeScreenParametersNotification)]
+        for (center, name) in signs {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.displaysMayBeBack() }
+            }
+        }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil,
                                                           queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -111,6 +216,11 @@ final class Hub {
         output.start()
         // Reasserted on every start: a hub that crashed may have left sleep switched off, or the mute on.
         updateStayAwake(retry: true)
+        // The one-time setup's rule coming or going (scripts/enable-lid-awake.sh, or by hand): tried again at once.
+        sudoersWatch = FolderWatch(Self.sudoersFolder) { [weak self] in self?.updateStayAwake(retry: true) }
+        if sudoersWatch == nil {
+            Log.warn("stay awake: can't watch \(Self.sudoersFolder): the one-time setup is seen when the menu opens")
+        }
         // A Mac locked from the phone stays locked through a restart or a crash of the hub, also when the lock can't
         // go up yet (a new build not yet allowed in Accessibility): it goes up as soon as macOS lets it.
         if config.locked {
@@ -133,11 +243,20 @@ final class Hub {
 
         let server = HubServer(port: config.port, tailnet: tailnet)
         server.onConnection = { [weak self] client in self?.register(client) }
+        server.onChange = { [weak self, weak server] in
+            self?.serverProblem = server?.problem
+            self?.listening = server?.boundHosts ?? []
+        }
         self.server = server
         tailnetSeen = LANAddresses.tailnet()
         followTailnet()
         followNetwork()
         Log.info("hub: started, version \(Self.version)")
+    }
+
+    private func displaysMayBeBack() {
+        screen.displaysMayBeBack()
+        audio.displaysMayBeBack()
     }
 
     /// Follows Tailscale coming up, going down or changing address, which shows as a change of the interfaces.
@@ -224,7 +343,10 @@ final class Hub {
     private func register(_ client: ClientConnection) {
         // Each connection that hasn't said hello yet costs a little (up to `ClientConnection.helloLimit`).
         let waiting = clients.values.filter { $0.channel == .unknown }
-        if let index = ClientConnection.toClose(forNewcomerFrom: client.remote, waiting: waiting.map { (remote: $0.remote, opened: $0.opened) }) {
+        if let index = ClientConnection.toClose(forNewcomerFrom: client.remote, waiting: waiting.map {
+            (remote: $0.remote, opened: $0.opened,
+             lan: ![.tailnet, .loopback].contains(ConnectPolicy.origin(of: $0.remote, via: $0.local, allowLAN: config.listenOnLAN)))
+        }) {
             Log.warn("hub: closed \(waiting[index].remote)'s oldest connection waiting to say hello, to make room for \(client.remote)")
             waiting[index].close()
         }
@@ -336,8 +458,10 @@ final class Hub {
 
     /// Turns the live screen on or off for every phone.
     func setScreenSharing(_ enabled: Bool) {
+        guard tookOver else { return }
         config.screenSharing = enabled
         config.save()
+        if !enabled { stopAtTheMac.liveScreenOff() }
         screen.enabled = enabled
         audio.enabled = enabled
         curtain.watched = screen.isWatched
@@ -347,6 +471,7 @@ final class Hub {
 
     /// Links iPhones and iPads on this Mac's Tailscale account without the pairing token, or only those linked before.
     func setAutoLink(_ on: Bool) {
+        guard tookOver else { return }
         config.autoLink = on
         config.save()
         Log.info("hub: linking devices automatically turned \(on ? "on" : "off")")
@@ -355,6 +480,7 @@ final class Hub {
 
     /// "Stay awake with the lid closed", from the phone or the menu.
     func setStayAwake(_ enabled: Bool) {
+        guard tookOver else { return }
         config.stayAwake = enabled
         config.save()
         Log.info("stay awake: turned \(enabled ? "on" : "off")")
@@ -390,6 +516,7 @@ final class Hub {
     /// The lock: covers the Mac's displays, or uncovers them. Works whether or not anyone watches, and stays on
     /// through a restart of the hub.
     func setPrivacyScreen(_ on: Bool) async throws {
+        guard tookOver else { return }
         curtain.watched = screen.isWatched
         if on { try curtain.show() } else { curtain.hide() }
         setLocked(curtain.isOn)
@@ -413,6 +540,7 @@ final class Hub {
     /// there is no curtain to unlock on: the system's Touch ID or password panel, after which the stored lock goes,
     /// so the retry stops, and a curtain that came up meanwhile goes down.
     func unlockAtTheMac() {
+        guard tookOver else { return }
         if curtain.isOn {
             curtain.beginUnlocking()
             return

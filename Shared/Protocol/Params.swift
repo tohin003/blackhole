@@ -132,9 +132,12 @@ nonisolated public struct ScreenStartParams: Codable, Sendable {
     /// The phone draws the pointer itself: the hub leaves it out of the picture and sends `CursorPositionMessage`s
     /// and `CursorShapeMessage`s.
     public var cursor: Bool?
+    /// The person tapped "start again" on the stopped notice: undoes a stop made at the Mac (`WireError.stopped`).
+    /// Only then; a phone's own reconnects leave it out.
+    public var resume: Bool?
 
     public init(displayId: UInt32?, maxPixels: Int = 1600, fps: Int = 8, quality: Double = 0.6, codec: String? = nil,
-                bitrate: Int? = nil, chroma444: Bool? = nil, cursor: Bool? = nil) {
+                bitrate: Int? = nil, chroma444: Bool? = nil, cursor: Bool? = nil, resume: Bool? = nil) {
         self.displayId = displayId
         self.maxPixels = maxPixels
         self.fps = fps
@@ -143,6 +146,7 @@ nonisolated public struct ScreenStartParams: Codable, Sendable {
         self.bitrate = bitrate
         self.chroma444 = chroma444
         self.cursor = cursor
+        self.resume = resume
     }
 }
 

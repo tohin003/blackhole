@@ -169,9 +169,9 @@ final class MacPower {
         await Shell.run("/usr/bin/sudo", sleepArguments(disabled), timeout: 10).ok
     }
 
-    /// For quitting: waits for the answer.
+    /// For quitting: waits for the answer, within what a newer hub allows (`HubTakeover.letGoLimit`).
     static func setSleepDisabledNow(_ disabled: Bool) -> Bool {
-        Shell.runSync("/usr/bin/sudo", sleepArguments(disabled), timeout: 5).ok
+        Shell.runSync("/usr/bin/sudo", sleepArguments(disabled), timeout: HubTakeover.sudoLimit).ok
     }
 
     private static func sleepArguments(_ disabled: Bool) -> [String] {

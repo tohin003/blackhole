@@ -122,9 +122,13 @@ extension Hub {
 
         case Method.screenStart:
             let start = try params(frame, ScreenStartParams.self)
+            // Before anything wakes or starts: a phone reconnecting by itself doesn't undo a person's stop.
+            try stopAtTheMac.ask(resume: start.resume == true)
             // A display asleep gives no picture: it wakes for the phone.
             if screen.enabled { MacPower.wakeDisplay() }
             try await screen.watch(client: client, params: start)
+            // Sound that stopped by itself is tried again too; after a resume, also sound a person stopped.
+            audio.liveScreenAsked()
             curtain.watched = screen.isWatched
             client.respond(id, OKResult())
 
@@ -159,6 +163,7 @@ extension Hub {
             guard client.channel == .audio else {
                 throw WireError.badRequest("Ask for the Mac's sound on a sound connection.")
             }
+            try stopAtTheMac.ask(resume: false)
             // Older phones send no parameters: AAC-LC, untimed, as before.
             let ask = frame.params.flatMap { try? $0.decode(ScreenAudioParams.self) }
             client.respond(id, try await audio.listen(client: client, ask: ask))

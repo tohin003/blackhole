@@ -55,6 +55,8 @@ nonisolated public struct WireError: Codable, Sendable, Error, Hashable, Localiz
     public static func failed(_ message: String) -> WireError { WireError(code: "failed", message: message) }
     /// `hello` refused: this Mac won't accept the device (no matching token, and not linked by its Tailscale identity).
     public static let unauthorized = WireError(code: "unauthorized", message: "This Mac doesn't accept this device. Open the pairing link from the Mac's Blackhole menu.")
+    /// `screen.start` without `resume`, or `screen.audio`, refused: someone stopped the capture at the Mac.
+    public static let stopped = WireError(code: "stopped", message: "Screen sharing was stopped on this Mac. Start it again from the notice on the iPhone, or turn this Mac's Live Screen switch off and on in the iPhone app.")
 }
 
 /// Method names, so both sides spell them the same way.

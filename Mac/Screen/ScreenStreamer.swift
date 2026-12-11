@@ -294,20 +294,27 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         }
     }
 
-    func update(maxPixels: Int, fps: Int, quality: Double, showsCursor: Bool = true, hiding: Set<CGWindowID>) async {
+    /// Starts the JPEG stream again with a newer phone's settings; why it couldn't, if it couldn't.
+    func update(maxPixels: Int, fps: Int, quality: Double, showsCursor: Bool = true, hiding: Set<CGWindowID>) async -> Error? {
         await stop()
-        try? await start(maxPixels: maxPixels, fps: fps, quality: quality, showsCursor: showsCursor, hiding: hiding)
+        do {
+            try await start(maxPixels: maxPixels, fps: fps, quality: quality, showsCursor: showsCursor, hiding: hiding)
+            return nil
+        } catch {
+            Log.warn("screen: display \(displayID) didn't start again: \(error.localizedDescription)")
+            return error
+        }
     }
 
-    /// Starts the video stream again with a newer phone's settings; false if it couldn't.
-    func restart(_ params: ScreenStartParams, hiding: Set<CGWindowID>) async -> Bool {
+    /// Starts the video stream again with a newer phone's settings; why it couldn't, if it couldn't.
+    func restart(_ params: ScreenStartParams, hiding: Set<CGWindowID>) async -> Error? {
         await stop()
         do {
             try await startVideo(params, hiding: hiding)
-            return true
+            return nil
         } catch {
             Log.warn("screen: display \(displayID)'s video didn't start again: \(error.localizedDescription)")
-            return false
+            return error
         }
     }
 

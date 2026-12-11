@@ -29,16 +29,24 @@ struct LidMute {
         FileManager.default.contents(atPath: marker).map { String(decoding: $0, as: UTF8.self) }
     }
 
-    mutating func update(mute: Bool, outputs: SoundOutputs, log: (String) -> Void = { Log.info($0) }) {
+    /// `ending`: what ends the mute when it isn't wanted (the lid opened, the hub stops, ...), for the log.
+    mutating func update(mute: Bool, outputs: SoundOutputs, ending: String, log: (String) -> Void = { Log.info($0) }) {
         guard mute else {
+            let wasDecided = decided
             decided = false
-            giveBack(outputs, log: log)
+            giveBack(outputs, said: wasDecided, ending: ending, log: log)
             return
         }
         guard !decided else { return }
         decided = true
         // Already muted (or no output): left as it is, and as it is when the lid opens.
-        guard taken == nil, let device = outputs.current, outputs.muted(device) == false else { return }
+        guard taken == nil else { return log("stay awake: the lid is closed; the speakers are still muted from before") }
+        guard let device = outputs.current else {
+            return log("stay awake: the lid is closed; there is no sound output to mute")
+        }
+        guard outputs.muted(device) == false else {
+            return log("stay awake: the lid is closed; the speakers were already muted (or can't be), so they're left as they are")
+        }
         FileManager.default.createFile(atPath: marker, contents: Data(device.utf8))
         do {
             try outputs.setMuted(true, device: device)
@@ -58,14 +66,20 @@ struct LidMute {
         try? FileManager.default.removeItem(atPath: marker)
     }
 
-    private func giveBack(_ outputs: SoundOutputs, log: (String) -> Void) {
-        guard let device = taken else { return }
+    /// `said`: this closing's mute was decided, so what was left as it was says so once.
+    private func giveBack(_ outputs: SoundOutputs, said: Bool, ending: String, log: (String) -> Void) {
+        guard let device = taken else {
+            if said { log("stay awake: \(ending); the speakers stay as they are, with nothing of the lid's to give back") }
+            return
+        }
         try? FileManager.default.removeItem(atPath: marker)
         // Gone (unplugged) or from a hub that didn't write which: nothing to give back.
-        guard !device.isEmpty, outputs.muted(device) != nil else { return }
+        guard !device.isEmpty, outputs.muted(device) != nil else {
+            return log("stay awake: \(ending); the speakers it muted are gone, so there is nothing to give back")
+        }
         do {
             try outputs.setMuted(false, device: device)
-            log("stay awake: the speakers are back as they were")
+            log("stay awake: \(ending); the speakers are back as they were")
         } catch {
             Log.warn("stay awake: couldn't unmute the speakers: \((error as? WireError)?.message ?? error.localizedDescription)")
         }
