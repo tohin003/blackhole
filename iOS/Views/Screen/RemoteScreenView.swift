@@ -561,8 +561,9 @@ private struct ScreenTouchSurface: UIViewRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var surface: ScreenTouchSurface
-        /// The finger being timed: where it landed, and whether it has already right-clicked.
-        private var pressing: (start: CGPoint, handled: Bool)?
+        /// The finger being timed: where it landed (in this view, and on the glass), and whether it has already
+        /// right-clicked.
+        private var pressing: (start: CGPoint, onGlass: CGPoint, handled: Bool)?
         private var ringShown = false
         private var timers: [Task<Void, Never>] = []
         private var pinchCenter: CGPoint?
@@ -640,7 +641,7 @@ private struct ScreenTouchSurface: UIViewRepresentable {
                    hypot(point.x - lastTap.point.x, point.y - lastTap.point.y) < ScreenTouchSurface.doubleTapReach {
                     beginSecondTouch(at: point, in: view)
                 } else {
-                    startPress(at: point)
+                    startPress(at: point, onGlass: recognizer.location(in: nil))
                 }
             case .changed:
                 if let second {
@@ -657,9 +658,10 @@ private struct ScreenTouchSurface: UIViewRepresentable {
                     }
                     return
                 }
-                // Moving turns it into a drag, a swipe or a scroll: no click.
+                // Moving turns it into a drag, a swipe or a scroll: no click. Measured on the glass: a swipe carries this
+                // view along with the Spaces pager, and within it the finger hardly moves.
                 guard let pressing, !pressing.handled else { return }
-                if hypot(point.x - pressing.start.x, point.y - pressing.start.y) > 10 { cancelPress() }
+                if Self.moved(recognizer, from: pressing.onGlass) { cancelPress() }
             case .ended:
                 lastTap = nil
                 touchDownTime = nil
@@ -676,7 +678,8 @@ private struct ScreenTouchSurface: UIViewRepresentable {
                 }
                 guard let pressing else { return }
                 cancelPress()
-                if !pressing.handled {
+                // The lift can bring the last of a quick swipe's movement with it.
+                if !pressing.handled, !Self.moved(recognizer, from: pressing.onGlass) {
                     surface.onEvent(.tap(pressing.start))
                     lastTap = (pressing.start, ProcessInfo.processInfo.systemUptime)
                 }
@@ -695,9 +698,15 @@ private struct ScreenTouchSurface: UIViewRepresentable {
             }
         }
 
-        private func startPress(at start: CGPoint) {
+        /// The finger is more than 10 points from where it landed on the glass.
+        private static func moved(_ recognizer: UIGestureRecognizer, from onGlass: CGPoint) -> Bool {
+            let glass = recognizer.location(in: nil)
+            return hypot(glass.x - onGlass.x, glass.y - onGlass.y) > 10
+        }
+
+        private func startPress(at start: CGPoint, onGlass: CGPoint) {
             cancelPress()
-            pressing = (start, false)
+            pressing = (start, onGlass, false)
             let ringDelay = ScreenTouchSurface.ringDelay
             let hold = surface.holdDuration
             timers.append(Task { [weak self] in

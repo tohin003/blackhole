@@ -38,6 +38,7 @@ final class ScreenLayoutUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.5)
     }
 
+
     private var isLandscape: Bool { window.frame.width > window.frame.height }
     private var last: String { app.staticTexts["lastInput"].label }
     private var count: Int { Int(app.staticTexts["inputCount"].label) ?? -1 }
@@ -118,6 +119,15 @@ final class ScreenLayoutUITests: XCTestCase {
 
     private func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
         screen.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+    }
+
+    /// A point on the picture, by fractions of the picture itself: the display (`aspect`, the harness's 16:10 unless
+    /// launched with another) fitted inside the screen view, which is larger than the picture.
+    private func onPicture(_ x: CGFloat, _ y: CGFloat, aspect: CGFloat = 16.0 / 10) -> CGPoint {
+        let view = screen.frame
+        let size = view.width / view.height > aspect ? CGSize(width: view.height * aspect, height: view.height)
+            : CGSize(width: view.width, height: view.width / aspect)
+        return CGPoint(x: view.midX + (x - 0.5) * size.width, y: view.midY + (y - 0.5) * size.height)
     }
 
     func testLandscapeKeepsEveryControlBesideThePicture() {
@@ -232,6 +242,21 @@ final class ScreenLayoutUITests: XCTestCase {
         control("Hide Keyboard").tap()
         XCTAssertTrue(control("escape").waitForNonExistence(timeout: 10))
         XCTAssertTrue(waitFor("sharing", "sharing on"), "the live screen is on again")
+    }
+
+    /// Above the keyboard on its side the room is short: every control is still there to tap, none behind the keys.
+    func testLandscapeWithTheKeyboardKeepsEveryControlReachable() {
+        launch()
+        turnLandscape()
+        control("Keys").tap()
+        XCTAssertTrue(control("escape").waitForExistence(timeout: 10), "the keys come up on its side")
+        Thread.sleep(forTimeInterval: 1)
+        let keysTop = control("escape").frame.minY
+        for name in columnControls + ["Previous Space", "Next Space"] {
+            let element = control(name)
+            XCTAssertTrue(visible(element), "\(name) can be tapped with the keyboard up")
+            XCTAssertLessThanOrEqual(element.frame.maxY, keysTop, "\(name) is above the keys; \(element.frame)")
+        }
     }
 
     func testLeavingTheTabOrTheAppStandsItUpright() {
@@ -723,16 +748,16 @@ final class ScreenLayoutUITests: XCTestCase {
     func testPickUpByHoldingAtAFingersTimingWhileLive() throws {
         guard SynthesizedGesture.isAvailable else { throw XCTSkip("XCTest's event records aren't there") }
         launch(video: true, extra: ["-screenLayoutLive", "YES"])
-        // Upright the 16:10 picture fills the width and about 0.28–0.72 of the view's height.
+        // Fractions of the picture itself (the harness's `DemoScreen`): its Dock's third icon, and a line in its window.
         let cases: [(what: String, from: (CGFloat, CGFloat), to: (CGFloat, CGFloat), hold: TimeInterval)] = [
-            ("a dock icon (a file), held 1 s", (0.40, 0.69), (0.62, 0.47), 1.0),
-            ("a line of text, held 5 s", (0.30, 0.41), (0.55, 0.43), 5.0),
+            ("a dock icon (a file), held 1 s", (0.40, 0.935), (0.62, 0.42), 1.0),
+            ("a line of text, held 5 s", (0.30, 0.287), (0.55, 0.31), 5.0),
         ]
         for item in cases {
             let before = dragStats()
             let startsBefore = dragStarts()
-            let start = point(item.from.0, item.from.1).screenPoint
-            let end = point(item.to.0, item.to.1).screenPoint
+            let start = onPicture(item.from.0, item.from.1)
+            let end = onPicture(item.to.0, item.to.1)
             try SynthesizedGesture.doubleTapHoldDrag(from: start, to: end, gap: 0.15, hold: item.hold, in: self)
             // The readout refreshes once a second.
             Thread.sleep(forTimeInterval: 1.6)

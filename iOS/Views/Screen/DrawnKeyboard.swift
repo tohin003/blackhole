@@ -30,9 +30,10 @@ struct KeySpec: Identifiable {
 /// The Mac keys the iPhone's keyboard doesn't have, as rows; a row is one or more blocks side by side (the home keys
 /// and the arrows). Letters, digits and punctuation are never drawn: they come from the iPhone's own keyboard.
 enum MacKeyRows {
-    /// On the iPhone's keyboard: esc, tab, the modifiers and the arrows.
+    /// On the iPhone's keyboard: esc, tab, return, the modifiers and the arrows.
     static let strip: [[[KeySpec]]] = [[[
         KeySpec(KeyCode.escape, name: "esc"), KeySpec(KeyCode.tab, name: "tab", symbol: "⇥", width: 1.15),
+        KeySpec(KeyCode.returnKey, name: "return", symbol: "↩\u{FE0E}", width: 1.45),
         KeySpec(KeyCode.control, name: "control", symbol: "⌃", width: 1.3),
         KeySpec(KeyCode.option, name: "option", symbol: "⌥", width: 1.3),
         KeySpec(KeyCode.command, name: "command", symbol: "⌘", width: 1.45),
@@ -54,6 +55,7 @@ enum MacKeyRows {
         [[KeySpec(KeyCode.forwardDelete, name: "del", symbol: "⌦", spoken: "forward delete"),
           KeySpec(KeyCode.end, name: "end"), KeySpec(KeyCode.pageDown, name: "page down")],
          [left, down, right]],
+        [[KeySpec(KeyCode.returnKey, name: "return", symbol: "↩\u{FE0E}", width: 3)], [.gap(3, "return")]],
     ]
 
     /// The numeric keypad: as on the Mac upright, in four wider rows on its side.

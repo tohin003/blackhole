@@ -69,15 +69,19 @@ final class MacAudioClient {
             } catch {
                 guard attempt == generation else { return }
                 self.error = HubClient.describe(error)
-                // Retrying can't fix these: the live screen is off, a permission is missing, or the Mac's hub is older.
-                if let wire = error as? WireError, ["screen_off", "screen_recording", "bad_request", "version"].contains(wire.code) {
-                    return
-                }
+                guard Self.retries(after: error) else { return }
                 failures += 1
             }
             guard attempt == generation else { return }
             try? await Task.sleep(for: .seconds(min(2.0 * Double(failures + 1), 10)))
         }
+    }
+
+    /// Retrying can't fix these: the live screen is off, a permission is missing, the Mac's hub is older, or someone
+    /// stopped the capture at the Mac (only the person's Start Again on the Screen tab brings the sound back).
+    static func retries(after error: Error) -> Bool {
+        guard let wire = error as? WireError else { return true }
+        return !["screen_off", "screen_recording", "bad_request", "version", WireError.stopped.code].contains(wire.code)
     }
 
     /// One connection, from hello until it ends. True when it ended because UDP failed, so the next one should start

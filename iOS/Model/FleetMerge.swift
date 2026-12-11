@@ -46,45 +46,50 @@ nonisolated enum FleetMerge {
         case unchanged
         /// A Mac the person removed: left out until they add it back.
         case hidden
+        /// A Mac already in the list answered other than through its own connection: nothing changed.
+        case known
     }
 
-    /// A Mac answered at `host`. `hidden` holds the ids of Macs the person removed; pass none when the person is adding
-    /// this one themselves. `provisionalID` is the stored entry the answer came through (a Mac the phone knew only by
-    /// address until now): it takes the Mac's real id, or folds into the entry that already has it.
+    /// A Mac answered at `host`. A Mac's record changes only through its own connection (`own`, the stored entry the
+    /// answer came through, or one the person confirmed it is); an answer from anywhere else (a look round the tailnet,
+    /// a typed name, a pairing link) adds a Mac the list doesn't have and leaves one it has as it is (`.known`), so
+    /// another Mac claiming its id never gets its addresses or its token. Through its own connection an entry known by
+    /// address alone (provisional) takes the Mac's real id; if another entry has that id already, that one stays as it
+    /// is and the provisional one goes, its token with it. `hidden` holds the ids of Macs the person removed; pass none
+    /// when the person is adding this one themselves.
     static func merge(_ macs: inout [MacRecord], hub: HubInfo, host: String, port: Int, hidden: Set<String>,
-                      provisionalID: String? = nil) -> (outcome: Outcome, id: String) {
-        let id = hub.id ?? provisionalID ?? "host:" + host.lowercased()
-        if provisionalID == nil, hidden.contains(id) { return (.hidden, id) }
-        let provisionalIndex = provisionalID.flatMap { pid in pid == id ? nil : macs.firstIndex { $0.id == pid } }
-
-        if let index = macs.firstIndex(where: { $0.id == id }) {
-            let before = macs[index]
-            var mac = before
-            if let provisionalIndex {
-                // The same Mac known twice: the one that just answered brings its addresses, and its token if it has one.
-                let other = macs[provisionalIndex]
-                for extra in other.hosts where !mac.hosts.contains(extra) { mac.hosts.append(extra) }
-                if other.hasToken {
-                    mac.tokenAccount = other.tokenAccount
-                    mac.hasToken = true
-                }
+                      own: String? = nil) -> (outcome: Outcome, id: String) {
+        guard let own, let ownIndex = macs.firstIndex(where: { $0.id == own }) else {
+            let id = hub.id ?? "host:" + host.lowercased()
+            if hidden.contains(id) { return (.hidden, id) }
+            if macs.contains(where: { $0.id == id }) { return (.known, id) }
+            var mac = MacRecord(id: id, name: hub.macName, hosts: [], port: port,
+                                tokenAccount: "mac.token." + UUID().uuidString)
+            update(&mac, hub: hub, host: host, port: port)
+            macs.append(mac)
+            return (.added, id)
+        }
+        let id = hub.id ?? own
+        var mac = macs[ownIndex]
+        if id != own {
+            // Another Mac at a stored address changes nothing; `MacConnection` turns it away first.
+            guard mac.isProvisional else { return (.unchanged, own) }
+            if macs.contains(where: { $0.id == id }) {
+                macs.remove(at: ownIndex)
+                return (.known, id)
             }
-            update(&mac, hub: hub, host: host, port: port)
-            macs[index] = mac
-            if let provisionalIndex { macs.remove(at: provisionalIndex) }
-            return (provisionalIndex != nil || mac != before ? .updated : .unchanged, id)
-        }
-        if let provisionalIndex {
-            var mac = macs[provisionalIndex]
             mac.id = id
-            update(&mac, hub: hub, host: host, port: port)
-            macs[provisionalIndex] = mac
-            return (.updated, id)
         }
-        var mac = MacRecord(id: id, name: hub.macName, hosts: [], port: port, tokenAccount: "mac.token." + UUID().uuidString)
+        let before = macs[ownIndex]
         update(&mac, hub: hub, host: host, port: port)
-        macs.append(mac)
-        return (.added, id)
+        macs[ownIndex] = mac
+        return (mac != before ? .updated : .unchanged, id)
+    }
+
+    /// Whether `hub`, answering on `record`'s own connection, is the Mac the record is: an entry known by address alone
+    /// takes whichever Mac answers, and a Mac from before ids is known by its address.
+    static func isSameMac(_ record: MacRecord, _ hub: HubInfo) -> Bool {
+        record.isProvisional || hub.id == record.id || (hub.id == nil && record.id.hasPrefix("host:"))
     }
 
     private static func update(_ mac: inout MacRecord, hub: HubInfo, host: String, port: Int) {

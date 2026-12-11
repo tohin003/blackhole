@@ -9,6 +9,10 @@ final class MacConnection: Identifiable {
     private(set) var record: MacRecord
     private(set) var link: MacLink
     private(set) var hub: HubInfo?
+    /// Why the Mac last turned this phone away, while it's offline for that reason.
+    private(set) var refusal: Refusal?
+    /// Counts the control connections that said hello: a reconnect is a new one even when no update saw it offline.
+    private(set) var connections = 0
     let client = HubClient()
     /// A made-up Mac (`-demo YES`): nothing connects, and requests get made-up answers (`DemoHub`).
     let isDemo: Bool
@@ -32,6 +36,11 @@ final class MacConnection: Identifiable {
     var name: String { record.displayName }
     var isOnline: Bool { link.isOnline }
     var isConnecting: Bool { link.phase == .connecting }
+    var isAvailable: Bool { link.isAvailable }
+    var isFirstTry: Bool { link.isFirstTry }
+
+    /// This connection while it's online, for what must happen again on each new one (`connections`).
+    var onlineConnection: Int? { isOnline ? connections : nil }
 
     var host: String? {
         if case .online(let host) = link.phase { host } else { nil }
@@ -97,12 +106,22 @@ final class MacConnection: Identifiable {
             do {
                 let hello = try await client.connect(settings, device: UIDevice.current.name)
                 guard mine == attempt, let host = client.connectedHost else { return }
+                // Another Mac at a stored address is never shown, or driven, as this one.
+                guard FleetMerge.isSameMac(record, hello.hub) else {
+                    client.disconnect()
+                    refusal = .differentMac
+                    handle(.rejected(reason: Refusal.differentMac.message))
+                    return
+                }
+                refusal = nil
                 hub = hello.hub
+                connections += 1
                 handle(.connected(host: host))
                 onHello?(self, hello.hub, host)
             } catch {
                 guard mine == attempt else { return }
-                handle(.failed(reason: HubClient.describe(error)))
+                refusal = Refusal(error, sentToken: !settings.token.isEmpty)
+                handle(.failed(reason: refusal?.message ?? HubClient.describe(error)))
             }
         }
     }
@@ -178,5 +197,51 @@ final class MacConnection: Identifiable {
 
     func setHubForDemo(_ info: HubInfo) {
         if isDemo { hub = info }
+    }
+}
+
+/// Why a Mac turned this phone away. Unlike a Mac out of reach, each has its own words and its own next step.
+enum Refusal: Equatable {
+    /// It refused the token this phone holds for it.
+    case token
+    /// No token, and it doesn't let this phone in by its Tailscale account.
+    case notLinked
+    /// Its Blackhole speaks another version of the protocol.
+    case version
+    /// Another Mac answers at its address.
+    case differentMac
+
+    /// The Mac says only `unauthorized`: whether a token went with the hello tells the two apart.
+    init?(_ error: Error, sentToken: Bool) {
+        guard let wire = error as? WireError else { return nil }
+        switch wire.code {
+        case WireError.unauthorized.code: self = sentToken ? .token : .notLinked
+        case "version": self = .version
+        default: return nil
+        }
+    }
+
+    /// The card's line.
+    var summary: String {
+        switch self {
+        case .token: "Refused this iPhone's pairing token"
+        case .notLinked: "Doesn't let this iPhone in by itself"
+        case .version: "Runs another version of Blackhole"
+        case .differentMac: "A different Mac answers at this address"
+        }
+    }
+
+    /// What happened, and what to do.
+    var message: String {
+        switch self {
+        case .token:
+            "This Mac refused the pairing token this iPhone holds for it. Open a fresh pairing link from Blackhole's menu on the Mac."
+        case .notLinked:
+            "This Mac doesn't let this iPhone in without its pairing link. Open the pairing link from Blackhole's menu on the Mac."
+        case .version:
+            "This Mac's Blackhole speaks another version. Update Blackhole on the Mac or on this iPhone."
+        case .differentMac:
+            "A different Mac answers at this Mac's address, so Blackhole didn't connect. If this Mac has a new address, remove it here and add it back from Add a Mac."
+        }
     }
 }

@@ -132,9 +132,10 @@ struct AddMacView: View {
     private func add() async {
         adding = true
         defer { adding = false }
-        problem = await fleet.add(host: host)
-        if problem == nil {
-            fleet.toast = ToastEvent(message: "Added.", level: "info")
+        let result = await fleet.add(host: host)
+        problem = result.added ? nil : result.message
+        if result.added {
+            fleet.toast = ToastEvent(message: result.message, level: "info")
             host = ""
         }
     }
@@ -167,6 +168,9 @@ private struct FindingRow: View {
                     .buttonStyle(.glass)
             case .needsPairing:
                 Text("Needs Its Link").foregroundStyle(.secondary)
+            case .answersAs(let name):
+                // Another address answering with a listed Mac's id: that Mac stays as it is.
+                Text("Answers as \(name)").foregroundStyle(.orange).lineLimit(2).multilineTextAlignment(.trailing)
             case .notInstalled:
                 Text("Not Installed").foregroundStyle(.secondary)
             case .offline:
@@ -178,27 +182,45 @@ private struct FindingRow: View {
     }
 }
 
-/// Paste the pairing link from a Mac's menu bar: for a Mac that doesn't link devices by itself.
+/// A pairing link from a Mac's menu bar, for a Mac that doesn't link devices by itself: pasted here, or opened from
+/// outside the app. It shows the Mac's name and addresses, never the token, and adds nothing until Link; a Mac already
+/// in the list changes only after a second yes that names it.
 struct PairingSheet: View {
-    var done: () -> Void
+    /// A link opened from outside the app.
+    var link: URL? = nil
+    /// Once it's linked: closes what opened this too (Add a Mac).
+    var done: () -> Void = {}
     @Environment(Fleet.self) private var fleet
     @Environment(\.dismiss) private var dismiss
-    @State private var link = ""
+    @State private var pasted: String?
     @State private var pairing = false
+    /// A link for a Mac already in the list, waiting for the person's yes.
+    @State private var confirming: Fleet.PairingPlan?
+
+    private var url: URL? {
+        guard let pasted else { return link }
+        return URL(string: pasted.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+    private var settings: HubSettings? { url.flatMap(HubSettings.fromPairingLink) }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("blackhole://pair?…", text: $link, axis: .vertical)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .lineLimit(2...5)
+                    if let settings {
+                        LabeledContent("Mac", value: settings.macName)
+                        LabeledContent("Addresses", value: settings.hosts.joined(separator: ", "))
+                    } else if url != nil || pasted != nil {
+                        Text("That isn't a complete pairing link.")
+                            .foregroundStyle(.orange)
+                    }
                     PasteButton(payloadType: String.self) { strings in
-                        link = strings.first ?? ""
+                        pasted = strings.first ?? ""
                     }
                 } footer: {
-                    Text("On the Mac, open Blackhole in the menu bar and choose Copy Pairing Link. With Universal Clipboard, paste it here.")
+                    Text(link != nil && pasted == nil
+                         ? "A pairing link was opened from outside Blackhole. Link adds this Mac with the link's token; nothing changes until then."
+                         : "On the Mac, open Blackhole in the menu bar and choose Copy Pairing Link. With Universal Clipboard, paste it here.")
                 }
             }
             .navigationTitle("Pairing Link")
@@ -208,22 +230,48 @@ struct PairingSheet: View {
                     Button("Cancel", systemImage: "xmark", role: .cancel) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Link", systemImage: "link") { Task { await pair() } }
-                        .disabled(link.isEmpty || pairing)
+                    if pairing {
+                        ProgressView()
+                    } else {
+                        Button("Link", systemImage: "link") { Task { await pair() } }
+                            .disabled(settings == nil)
+                    }
+                }
+            }
+            .confirmationDialog(replacing.map { "Use This Link for \($0.name)?" } ?? "",
+                                isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+                                titleVisibility: .visible, presenting: confirming) { plan in
+                Button("Use This Link", role: .destructive) { finish(plan) }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                if let replacing {
+                    Text("\(replacing.name) is already in your Macs. This link would replace the pairing token this iPhone holds for it and try \(replacing.host) first. Only go on if you copied this link from \(replacing.name) yourself.")
                 }
             }
         }
     }
 
+    private var replacing: (name: String, host: String)? {
+        if case .replace(_, let name, _, let host) = confirming { (name, host) } else { nil }
+    }
+
     private func pair() async {
+        guard let settings else { return }
         pairing = true
         defer { pairing = false }
-        guard let url = URL(string: link.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let name = await fleet.applyPairing(url) else {
-            fleet.toast = ToastEvent(message: "That isn't a complete pairing link.", level: "error")
-            return
+        let plan = await fleet.review(settings)
+        if case .replace = plan {
+            confirming = plan
+        } else {
+            finish(plan)
         }
-        fleet.toast = ToastEvent(message: "Linked \(name).", level: "info")
+    }
+
+    private func finish(_ plan: Fleet.PairingPlan) {
+        guard let settings else { return }
+        let outcome = fleet.accept(settings, plan)
+        fleet.toast = outcome
+        guard outcome.level != "error" else { return }
         dismiss()
         done()
     }

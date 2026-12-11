@@ -63,6 +63,8 @@ private struct MacScreen: View {
     @AppStorage private var playSound: Bool
     /// The Mac's own mute and volume, as last read or set from here.
     @State private var macLevels: MacLevels?
+    /// The Space whose picture froze when the stream stopped: no other page shows that frame as its own.
+    @State private var frozenOn: UInt64?
     @State private var soundNotice = SoundNoticeRule()
     /// Set in the sound sheet; the sync rule follows it (`MediaSync`).
     @AppStorage("screen.lipSync") private var lipSync = false
@@ -173,6 +175,12 @@ private struct MacScreen: View {
                 OrientationLock.shared.standUpright()
             }
             .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.5), trigger: clicks)
+            #if DEBUG
+            .task {
+                guard mac.isDemo, let asked = UserDefaults.standard.string(forKey: "demoPicture") else { return }
+                screen.showDemo(asked == "stalled" ? .stalled : .paused(asked))
+            }
+            #endif
             .animation(.snappy, value: keysUp)
     }
 
@@ -223,7 +231,12 @@ private struct MacScreen: View {
                     showingMacKeys = false
                 }
             }
-            .onChange(of: online) { _, online in if online { keyboard.reconnected() } else { keyboard.forget() } }
+            // Keyed to the connection, not to online: a drop and a reconnect within one update still let the keys go
+            // here, as the Mac has, and put the locked ones down again.
+            .onChange(of: mac.onlineConnection) { _, connection in
+                keyboard.forget()
+                if connection != nil { keyboard.reconnected() }
+            }
             .onChange(of: sound.soundStarts) { Task { await soundStarted() } }
             .onChange(of: macLevels?.muted) { was, muted in
                 soundNotice.macMuteChanged(muted: muted == true, wasMuted: was, soundHeard: sound.playing || mac.isDemo)
@@ -282,6 +295,21 @@ private struct MacScreen: View {
             ScreenStage(landscape: landscape, aspectRatio: display.aspectRatio, zoomed: zoomed, controls: controls,
                         stats: statsBadge, spaces: spacesBar) {
                 pager(display)
+                    .overlay {
+                        if let notice = screen.picture.notice {
+                            PictureNotice(text: notice, startAgain: screen.picture.waitsForPerson ? {
+                                Task { await startAgain() }
+                            } : nil)
+                        }
+                    }
+                    .animation(.easeOut(duration: 0.2), value: screen.picture)
+            }
+            .onChange(of: screen.picture) { old, new in
+                if new == .live {
+                    frozenOn = nil
+                } else if old == .live {
+                    frozenOn = follower.current
+                }
             }
         } else {
             ProgressView("Looking at \(mac.name)…")
@@ -291,8 +319,10 @@ private struct MacScreen: View {
     /// The live numbers are read by the badge alone (`StreamStatsView.live`): read here, every change rebuilt the whole
     /// screen, the More menu with it, and an open menu then lost the tap under the finger.
     private var statsBadge: StreamStatsView? {
-        guard screen.streaming || mac.isDemo else { return nil }
+        guard screen.streaming || screen.picture != .live || mac.isDemo else { return nil }
         return StreamStatsView(stats: StreamStats(), live: { [screen, mac] in
+            // Grey, with a dash: no frame rate for a picture that isn't moving.
+            if screen.picture != .live { return (StreamStats(), nil) }
             if mac.isDemo { return (DemoScreen.stats, DemoScreen.roundTripMs ?? mac.roundTripMs.map(Double.init)) }
             return (screen.stats, screen.stats.roundTripMs ?? mac.roundTripMs.map(Double.init))
         })
@@ -305,7 +335,9 @@ private struct MacScreen: View {
 
     private func pager(_ display: DisplayInfo) -> some View {
         SpacesPager(follower: follower, onSettle: { page in act(follower.settled(on: page)) }) { space in
-            let live = display.spaces.isEmpty || follower.isLive(space.id)
+            // A frozen picture is only ever the Space it froze on.
+            let live = (display.spaces.isEmpty || follower.isLive(space.id))
+                && (screen.picture == .live || frozenOn == nil || frozenOn == space.id)
             let invites = !display.spaces.isEmpty && follower.invitesSwitch(space.id)
             let still = snapshots[space.id] ?? (mac.isDemo ? DemoScreen.image : nil)
             SpacePage(space: space, live: live, invitesSwitch: invites, snapshot: still,
@@ -383,7 +415,8 @@ private struct MacScreen: View {
         if sharing {
             Task {
                 screen.stop()
-                _ = await mac.setScreenSharing(false)
+                // Still on at the Mac: the picture comes back.
+                if !(await mac.setScreenSharing(false)) { await startStream() }
             }
         } else {
             Task { await turnOn() }
@@ -455,7 +488,7 @@ private struct MacScreen: View {
     /// A still of the live Space, for its page once it isn't live. Not while a switch is on its way: the picture may
     /// already be the next Space's.
     private func snapshotLiveSpace() {
-        guard let display, follower.switching == nil, let current = follower.current,
+        guard let display, follower.switching == nil, screen.picture == .live, let current = follower.current,
               let still = screen.snapshot(display: display.id) else { return }
         if let previous = snapshots[current] { olderSnapshots[current] = (previous, .now) }
         snapshots[current] = still
@@ -470,7 +503,17 @@ private struct MacScreen: View {
         }
     }
 
+    /// The person's Start Again on a capture stopped at the Mac: the only request that undoes that stop, picture and
+    /// sound. The sound asked again only now, as its own connection gave up when it was refused.
+    private func startAgain() async {
+        guard !mac.isDemo, let host = mac.host else { return }
+        await screen.start(settings: mac.settings, host: host, display: display?.id, resume: true)
+        if screen.streaming, online, sharing, playSound, !sound.playing { sound.start(settings: mac.settings, host: host) }
+    }
+
     private func send(_ input: ScreenInputParams) async {
+        // Aimed at a picture that just stopped moving, before the notice could say so: dropped, and the notice shows.
+        if Self.aimedActions.contains(input.action), screen.picture == .live, screen.checkPicture() != .live { return }
         let liveDrag = [.dragStart, .dragMove, .dragEnd].contains(input.action)
         if liveDrag, oneShotDrags {
             await sendAsOneDrag(input)
@@ -496,6 +539,7 @@ private struct MacScreen: View {
     }
 
     private static let keyActions: Set<ScreenInputParams.Action> = [.keyDown, .keyUp, .systemKey]
+    private static let aimedActions: Set<ScreenInputParams.Action> = [.click, .doubleClick, .rightClick, .drag, .scroll]
     private static let pointerActions: Set<ScreenInputParams.Action> = [.click, .doubleClick, .rightClick, .drag,
                                                                          .dragEnd, .scroll]
 
@@ -539,6 +583,37 @@ private struct MacScreen: View {
     private func missionControl() {
         guard let display else { return }
         Task { await mac.perform { try await mac.send(Method.screenSpace, ScreenSpaceParams(displayId: display.id, missionControl: true)) } }
+    }
+}
+
+/// Over a picture that isn't the Mac's as it is now: dimmed, with what's going on. Taps go through to the picture, but
+/// for the Start Again button when only the person can bring it back.
+struct PictureNotice: View {
+    var text: String
+    var startAgain: (() -> Void)? = nil
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.45)
+                .allowsHitTesting(false)
+            VStack(spacing: 12) {
+                Label(text, systemImage: "pause.circle")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .glassEffect(.regular, in: .capsule)
+                    .allowsHitTesting(false)
+                if let startAgain {
+                    Button("Start Again", systemImage: "play.fill", action: startAgain)
+                        .font(.subheadline.weight(.semibold))
+                        .buttonStyle(.glass)
+                }
+            }
+            .environment(\.colorScheme, .dark)
+        }
+        .transition(.opacity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pictureNotice")
     }
 }
 

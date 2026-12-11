@@ -72,6 +72,18 @@ final class ScreenClient {
     /// Whether any display has a picture yet, video or JPEG.
     var hasPicture: Bool { !frames.isEmpty || feeds.values.contains { $0.size != nil } }
 
+    /// Whether the picture shown is the Mac's as it is now. While it isn't, the Screen tab says so over it, and a stalled
+    /// one is asked for again, sooner at first, then every 15 s.
+    private(set) var picture = PictureLiveness.live
+    /// The Mac and address the picture is wanted from, from `start` to `stop`.
+    @ObservationIgnored private var target: (settings: HubSettings, host: String)?
+    @ObservationIgnored private let heard = ScreenHeard()
+    /// What the Mac last said of its capture (`ScreenStreamInfo.paused`).
+    @ObservationIgnored private(set) var toldPaused: String?
+    @ObservationIgnored private var watchdog: Task<Void, Never>?
+    @ObservationIgnored private var retries = 0
+    @ObservationIgnored private var nextRetry: TimeInterval = 0
+
     @ObservationIgnored private var task: URLSessionWebSocketTask?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var nextId = 1
@@ -111,8 +123,19 @@ final class ScreenClient {
         _ = Self.checkDecoder
     }
 
-    func start(settings: HubSettings, host: String, display: UInt32?) async {
+    /// `resume`: the person asked to start again a capture stopped at the Mac. Only then; every other start leaves it out.
+    func start(settings: HubSettings, host: String, display: UInt32?, resume: Bool = false) async {
         stop()
+        target = (settings, host)
+        heard.reset()
+        watchdog = Task { [weak self] in await self?.watch() }
+        await open(settings: settings, host: host, display: display, resume: resume)
+    }
+
+    /// One screen connection: hello, then the display asked for.
+    private func open(settings: HubSettings, host: String, display: UInt32?, resume: Bool) async {
+        close()
+        toldPaused = nil
         generation += 1
         let attempt = generation
         error = nil
@@ -138,11 +161,13 @@ final class ScreenClient {
         let (stream, inputs) = AsyncStream<ScreenInput>.makeStream()
         self.inputs = inputs
         Task { await ScreenReceiver.read(task, into: inputs) }
-        Task { await ScreenReceiver.run(stream, inbox: inbox, feedback: feedback, meter: meter, wake: wake) }
+        Task { [heard] in
+            await ScreenReceiver.run(stream, inbox: inbox, heard: heard, feedback: feedback, meter: meter, wake: wake)
+        }
         do {
             try await call(Method.hello, HelloParams(channel: "screen", device: UIDevice.current.name,
                                                      token: settings.token.isEmpty ? nil : settings.token, platform: "iOS"))
-            try await switchDisplay(display)
+            try await switchDisplay(display, resume: resume)
             guard attempt == generation else { return }
             streaming = true
             keepingAwake = Task { await ScreenReceiver.keepAwake(feedback, meter: meter, inbox: inbox, wake: wake) }
@@ -150,19 +175,31 @@ final class ScreenClient {
             udpBackoff = .seconds(15)
             Task { await startTransport(attempt: attempt) }
         } catch {
-            if attempt == generation { self.error = HubClient.describe(error) }
+            // Told "stopped" and then cut off before the start's reply: still waiting for Start Again, not a failed start.
+            if attempt == generation, !PictureLiveness.isStopRefusal(error), toldPaused != PictureLiveness.stoppedAtMac {
+                self.error = HubClient.describe(error)
+            }
         }
     }
 
     /// Asks for a display (or the main one) with the current quality: video unless this hub sends only JPEG, in 4:4:4
     /// when this iPhone decodes it, with the pointer sent apart from the picture.
-    func switchDisplay(_ display: UInt32?) async throws {
+    /// A capture stopped at the Mac refuses it (`WireError.stopped`), unless `resume`: the picture then waits for the person.
+    func switchDisplay(_ display: UInt32?, resume: Bool = false) async throws {
         requestedDisplay = display
         if let display { feed(for: display) }
         let codec = jpegOnly ? "jpeg" : Self.videoCodec
         var chroma444 = false
         if codec == "hevc", !avoid444 { chroma444 = await Self.decodes444() }
-        let params: ScreenStartParams
+        try await call(Method.screenStart, Self.startParams(display: display, codec: codec, quality: quality,
+                                                            chroma444: chroma444, resume: resume))
+        // The hub forgets a phone's viewport with each start: the zoom carries on as it was.
+        sendViewport()
+    }
+
+    static func startParams(display: UInt32?, codec: String, quality: Quality, chroma444: Bool,
+                            resume: Bool) -> ScreenStartParams {
+        var params: ScreenStartParams
         if codec == "jpeg" {
             let jpeg = quality.jpeg
             params = ScreenStartParams(displayId: display, maxPixels: jpeg.maxPixels, fps: jpeg.fps, quality: jpeg.quality,
@@ -172,9 +209,8 @@ final class ScreenClient {
             params = ScreenStartParams(displayId: display, maxPixels: video.maxPixels, fps: video.fps, quality: quality.jpeg.quality,
                                        codec: codec, bitrate: video.bitrate, chroma444: chroma444, cursor: true)
         }
-        try await call(Method.screenStart, params)
-        // The hub forgets a phone's viewport with each start: the zoom carries on as it was.
-        sendViewport()
+        if resume { params.resume = true }
+        return params
     }
 
     /// The part of the display the Screen tab shows, once a zoom or a pan settles (nil: all of it). The hub hears of it
@@ -205,6 +241,50 @@ final class ScreenClient {
     }
 
     func stop() {
+        watchdog?.cancel()
+        watchdog = nil
+        target = nil
+        retries = 0
+        nextRetry = 0
+        if picture != .live { picture = .live }
+        close()
+    }
+
+    /// Decides whether the picture is live now (see `PictureLiveness`).
+    @discardableResult
+    func checkPicture() -> PictureLiveness {
+        let last = heard.last
+        let now = PictureLiveness.decide(lastFrame: last.frame, lastKeepalive: last.keepalive,
+                                         now: ProcessInfo.processInfo.systemUptime,
+                                         foreground: UIApplication.shared.applicationState != .background,
+                                         expecting: target != nil, paused: toldPaused)
+        if now != picture { picture = now }
+        if now == .live { retries = 0 }
+        return now
+    }
+
+    /// Twice a second while the picture is wanted: is it live, and if it stalled, a new screen connection, at most
+    /// every `PictureLiveness.retryDelay`. The sound connection reconnects by itself (`MacAudioClient`).
+    private func watch() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            let uptime = ProcessInfo.processInfo.systemUptime
+            guard checkPicture() == .stalled, let target, uptime >= nextRetry else { continue }
+            retries += 1
+            nextRetry = uptime + PictureLiveness.retryDelay(attempt: retries)
+            await open(settings: target.settings, host: target.host, display: requestedDisplay, resume: false)
+        }
+    }
+
+    #if DEBUG
+    /// The screenshots' `-demoPicture`: the demo's picture as if stalled, or paused by the Mac.
+    func showDemo(_ state: PictureLiveness) {
+        picture = state
+    }
+    #endif
+
+    private func close() {
         generation += 1
         endTransport(tellHub: false)
         udpRetry?.cancel()
@@ -361,8 +441,9 @@ final class ScreenClient {
 
     // MARK: From the receiving loop
 
-    /// Takes what the receiving loop left: replies, then pictures and pointers, newest only.
-    private func deliver(_ batch: ScreenInbox.Batch, attempt: Int) {
+    /// Takes what the receiving loop left: replies, then pictures and pointers, newest only. Not private: the logic checks
+    /// hand it made-up batches.
+    func deliver(_ batch: ScreenInbox.Batch, attempt: Int) {
         guard attempt == generation else { return }
         for reply in batch.replies { resolve(reply) }
         for shape in batch.shapes { pointerShapes[shape.id] = shape }
@@ -385,6 +466,11 @@ final class ScreenClient {
         if let info = batch.streamInfo {
             let limit = info.framesPerSecond < info.maxFramesPerSecond ? info.framesPerSecond : nil
             if stats.frameRateLimit != limit { stats.frameRateLimit = limit }
+            toldPaused = info.paused
+        }
+        // The first new frame, or the Mac's word, shows at once rather than at the next look.
+        if batch.streamInfo != nil || (picture != .live && !(batch.pictures.isEmpty && batch.jpegs.isEmpty)) {
+            checkPicture()
         }
         if batch.failed444, !avoid444 {
             avoid444 = true
@@ -392,7 +478,12 @@ final class ScreenClient {
         }
         if let ended = batch.ended {
             streaming = false
-            error = HubClient.describe(ended)
+            // A stop at the Mac outlives the connection: the picture still waits for Start Again, not an error page.
+            // Any other pause ended with it, so the dead picture stalls and is asked for again.
+            if toldPaused != PictureLiveness.stoppedAtMac {
+                toldPaused = nil
+                error = HubClient.describe(ended)
+            }
             endTransport(tellHub: false)
             keepingAwake?.cancel()
             clockSync?.cancel()
@@ -403,11 +494,16 @@ final class ScreenClient {
     }
 
     private func resolve(_ reply: ServerFrame) {
+        // Learnt here, before an end in the same batch is handled, and even from a late reply.
+        if let error = reply.error, PictureLiveness.isStopRefusal(error) {
+            toldPaused = PictureLiveness.stoppedAtMac
+            checkPicture()
+        }
         guard let id = reply.id, let continuation = pending.removeValue(forKey: id) else { return }
         let quiet = self.quiet.remove(id) != nil
         if let error = reply.error {
             continuation.resume(throwing: error)
-            if !quiet { self.error = error.message }
+            if !quiet, !PictureLiveness.isStopRefusal(error) { self.error = error.message }
         } else {
             continuation.resume(returning: reply.result)
         }

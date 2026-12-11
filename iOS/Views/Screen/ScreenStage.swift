@@ -195,9 +195,9 @@ private struct LandscapeMargins: View {
 
     /// The badge at the top and the Spaces at the bottom, the Spaces always whole: in a column too short for both
     /// (more Spaces, larger text) the badge gives way first. Before, the column scrolled instead, and the end of the
-    /// Spaces bar (Next Space) was cut off at the bottom.
+    /// Spaces bar (Next Space) was cut off at the bottom. In the short, wide room above a keyboard the bar lies across.
     private var leading: some View {
-        ViewThatFits(in: .vertical) {
+        ViewThatFits(in: [.horizontal, .vertical]) {
             VStack(spacing: 10) {
                 stats
                 Spacer(minLength: 0)
@@ -206,6 +206,11 @@ private struct LandscapeMargins: View {
             VStack(spacing: 10) {
                 Spacer(minLength: 0)
                 spaces.axis(.vertical)
+            }
+            VStack(spacing: 10) {
+                stats
+                Spacer(minLength: 0)
+                spaces.axis(.horizontal)
             }
             ScrollView {
                 spaces.axis(.vertical)

@@ -8,15 +8,23 @@ struct SoundNoticePill: View {
     var done: () -> Void
     @Environment(MacConnection.self) private var mac
     /// The screenshots' `-demoNotice open`: the volume shown, and the pill stays.
-    private static let demoNotice = DemoHub.isOn ? UserDefaults.standard.string(forKey: "demoNotice") : nil
+    private static let demoNotice: String? = {
+        #if DEBUG
+        DemoHub.isOn ? UserDefaults.standard.string(forKey: "demoNotice") : nil
+        #else
+        nil
+        #endif
+    }()
     @State private var expanded = Self.demoNotice == "open"
     @State private var touching = false
     /// Bumped by each touch, to start the wait to go again.
     @State private var lastTouch = 0
     @State private var volume = 0.5
     @State private var sender = LevelSender()
+    /// A mute asked of the Mac and not answered yet. If it fails, the Mac's own state shows again.
+    @State private var pendingMute: Bool?
 
-    private var muted: Bool { levels?.muted == true }
+    private var muted: Bool { pendingMute ?? (levels?.muted == true) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -96,7 +104,7 @@ struct SoundNoticePill: View {
 
     private func setMuted(_ mute: Bool) {
         lastTouch += 1
-        levels?.muted = mute
+        pendingMute = mute
         change(MacLevelsParams(displayId: nil, muted: mute))
     }
 
@@ -104,13 +112,21 @@ struct SoundNoticePill: View {
     private func setVolume(_ value: Double) {
         volume = value
         let unmute = muted && value > 0
-        if unmute { levels?.muted = false }
+        if unmute { pendingMute = false }
         change(MacLevelsParams(displayId: nil, volume: value, muted: unmute ? false : nil))
     }
 
+    /// The pill shows what the Mac answered; a change that fails goes back to what it last said, and says why.
     private func change(_ params: MacLevelsParams) {
         sender.send(params, mac: mac) { result in
-            if case .success(let current) = result { levels = current }
+            pendingMute = nil
+            switch result {
+            case .success(let current):
+                levels = current
+            case .failure(let error):
+                volume = levels?.volume ?? volume
+                mac.onToast?(ToastEvent(message: HubClient.describe(error), level: "error"))
+            }
         }
     }
 }

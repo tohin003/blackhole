@@ -99,6 +99,8 @@ struct MacLevelsSection: View {
     @State private var brightness = 0.0
     @State private var problem: String?
     @State private var sender = LevelSender()
+    /// A mute asked of the Mac and not answered yet. If it fails, the Mac's own state shows again.
+    @State private var pendingMute: Bool?
 
     var body: some View {
         Section {
@@ -138,9 +140,8 @@ struct MacLevelsSection: View {
                 .foregroundStyle(.secondary)
         }
         if let muted = levels.muted {
-            Toggle("Mute the Mac's Speakers", systemImage: "speaker.slash", isOn: Binding(get: { muted }, set: { mute in
-                self.levels?.muted = mute
-                if let levels = self.levels { onLevels?(levels) }
+            Toggle("Mute the Mac's Speakers", systemImage: "speaker.slash", isOn: Binding(get: { pendingMute ?? muted }, set: { mute in
+                pendingMute = mute
                 change(MacLevelsParams(displayId: displayId, muted: mute))
             }))
         }
@@ -179,8 +180,8 @@ struct MacLevelsSection: View {
     /// Turning the volume up also unmutes, as the Mac's own volume keys do.
     private func setVolume(_ value: Double) {
         volume = value
-        let unmute = levels?.muted == true && value > 0
-        if unmute { levels?.muted = false }
+        let unmute = (pendingMute ?? levels?.muted) == true && value > 0
+        if unmute { pendingMute = false }
         change(MacLevelsParams(displayId: displayId, volume: value, muted: unmute ? false : nil))
     }
 
@@ -189,15 +190,19 @@ struct MacLevelsSection: View {
         change(MacLevelsParams(displayId: displayId, brightness: value))
     }
 
-    /// The slider stays where the finger left it; the Mac's answer updates what's available and muted.
+    /// The slider stays where the finger left it; the Mac's answer updates what's available and muted. A change that
+    /// fails goes back to what the Mac last said, and says why.
     private func change(_ params: MacLevelsParams) {
         sender.send(params, mac: mac) { result in
+            pendingMute = nil
             switch result {
             case .success(let current):
                 levels = current
                 onLevels?(current)
                 problem = nil
             case .failure(let error):
+                volume = levels?.volume ?? volume
+                brightness = levels?.brightness ?? brightness
                 problem = HubClient.describe(error)
             }
         }

@@ -275,10 +275,15 @@ final class MacKeyboard {
 @MainActor
 final class InputQueue {
     var deliver: (ScreenInputParams) async -> Void = { _ in }
-    private var pending: [ScreenInputParams] = []
+    /// Waiting their turn, oldest first.
+    private(set) var pending: [ScreenInputParams] = []
     private var draining = false
 
     func push(_ input: ScreenInputParams) {
+        // A held key repeats faster than a slow link takes input: at most one repeat waits, and none outlives its key's
+        // lift, so the Mac stops when the finger does.
+        if input.isRepeat == true, pending.contains(where: { $0.isRepeat == true }) { return }
+        if input.action == .keyUp { pending.removeAll { $0.isRepeat == true && $0.keyCode == input.keyCode } }
         pending.append(input)
         guard !draining else { return }
         draining = true

@@ -166,7 +166,8 @@ struct StatusLines: View {
 
     static func details(_ mac: MacConnection) -> [String] {
         guard mac.isOnline, let hub = mac.hub else {
-            if mac.offlineReason != nil { return ["Asleep, or off Tailscale"] }
+            // A Mac that turned the phone away isn't asleep: it says why (More has the next step).
+            if mac.offlineReason != nil { return [mac.refusal?.summary ?? "Asleep, or off Tailscale"] }
             return []
         }
         var lines: [String] = []

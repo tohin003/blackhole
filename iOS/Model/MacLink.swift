@@ -19,6 +19,9 @@ nonisolated struct MacLink: Equatable, Sendable {
         case stop
         case connected(host: String)
         case failed(reason: String)
+        /// A Mac answered that isn't this one: no retry by itself, so this Mac's token isn't offered to it again and
+        /// again. The person's Try Again, or the app coming to the front, tries once more.
+        case rejected(reason: String)
         /// An open connection closed.
         case dropped
         /// The back-off ran out.
@@ -36,6 +39,8 @@ nonisolated struct MacLink: Equatable, Sendable {
     private(set) var wanted: Bool
     /// Failed tries in a row, for the back-off.
     private(set) var failures = 0
+    /// It was online, and nothing has failed since: a reconnect after a drop.
+    private(set) var wasOnline = false
 
     init(phase: Phase = .idle) {
         self.phase = phase
@@ -45,6 +50,12 @@ nonisolated struct MacLink: Equatable, Sendable {
     var isOnline: Bool {
         if case .online = phase { true } else { false }
     }
+
+    /// Reachable now: online, or reconnecting after a drop until that try fails. Never a retry of a Mac out of reach.
+    var isAvailable: Bool { isOnline || (phase == .connecting && wasOnline) }
+
+    /// The first try since the app came to the front, not answered yet either way.
+    var isFirstTry: Bool { phase == .connecting && failures == 0 && !wasOnline }
 
     /// 1, 2, 4, 8, 16, then 30 seconds.
     static func backoff(failures: Int) -> Duration {
@@ -65,18 +76,27 @@ nonisolated struct MacLink: Equatable, Sendable {
         case .stop:
             wanted = false
             failures = 0
+            wasOnline = false
             defer { phase = .idle }
             return phase == .idle ? .none : .disconnect
         case .connected(let host):
             guard wanted else { return .disconnect }
             phase = .online(host: host)
             failures = 0
+            wasOnline = true
             return .none
         case .failed(let reason):
             guard wanted, phase == .connecting else { return .none }
             failures += 1
+            wasOnline = false
             phase = .offline(reason: reason)
             return .retry(after: Self.backoff(failures: failures))
+        case .rejected(let reason):
+            guard wanted, phase == .connecting else { return .none }
+            failures += 1
+            wasOnline = false
+            phase = .offline(reason: reason)
+            return .none
         case .dropped:
             guard wanted, isOnline else { return .none }
             phase = .connecting

@@ -1,10 +1,13 @@
 #if DEBUG
 import SwiftUI
+import UserNotifications
 
 /// The app's rules that don't need a screen, checked in the app itself (`-logicChecks YES`, debug builds only; the
-/// iPhone app has no unit-test target): each Mac's connection state machine, how Macs found on the tailnet fold into
-/// the list, when the signing reminder is due, the keyboard's presses and the HID table, what typing under a held
-/// modifier sends, where the picture goes while a keyboard is up, and when the sound notice shows. `LogicUITests` reads the summary.
+/// iPhone app has no unit-test target): each Mac's connection state machine and when it counts as available, how Macs
+/// found on the tailnet or through a pairing link fold into the list (and when they may not change it), how a refusal
+/// reads, when the signing reminder is due and that switching it off sticks, the keyboard's presses, repeats and the HID
+/// table, what typing under a held modifier sends, where the picture goes while a keyboard is up, and when the sound
+/// notice shows. `LogicUITests` reads the summary.
 enum LogicChecks {
     struct Result: Identifiable {
         var name: String
@@ -17,6 +20,10 @@ enum LogicChecks {
         func check(_ name: String, _ condition: Bool) { results.append(Result(name: name, passed: condition)) }
         link(check)
         merge(check)
+        pairing(check)
+        refusals(check)
+        liveness(check)
+        repeats(check)
         peers(check)
         reminder(check)
         hidTable(check)
@@ -257,6 +264,22 @@ enum LogicChecks {
         kb.tap(cmd); _ = sent()
         kb.type("?")
         check("keys: with ⌘ down, a shifted character adds ⇧", sent() == ["d56", "d44", "u44", "u56", "u55"])
+
+        let ret = KeyCode.returnKey
+        (kb, sent) = keyboard()
+        kb.tap(ret)
+        check("keys: the strip's return with nothing armed is key 36 down and up", sent() == ["d36", "u36"])
+        kb.tap(cmd); kb.tap(ret)
+        check("keys: return with ⌘ armed is ⌘-return, and ⌘ comes up", sent() == ["d55", "d36", "u36", "u55"] && kb.down.isEmpty)
+        kb.tap(KeyCode.shift); kb.tap(KeyCode.shift); kb.tap(ret)
+        check("keys: return with ⇧ locked leaves ⇧ down", sent() == ["d56", "d36", "u36"] && kb.isDown(KeyCode.shift))
+        let strip = MacKeyRows.strip[0][0].map(\.code)
+        check("keys: the strip starts esc, tab, return, then the modifiers",
+              Array(strip.prefix(4)) == [KeyCode.escape, KeyCode.tab, ret, KeyCode.control])
+        check("keys: the Nav page has return and forward delete, the Keypad page enter",
+              MacKeyRows.navigation.flatMap { $0.flatMap { $0 } }.contains { $0.code == ret }
+                  && MacKeyRows.navigation.flatMap { $0.flatMap { $0 } }.contains { $0.code == KeyCode.forwardDelete }
+                  && MacKeyRows.keypad(landscape: false).flatMap { $0.flatMap { $0 } }.contains { $0.code == KeyCode.keypadEnter })
     }
 
     // MARK: Sound notice
@@ -336,6 +359,27 @@ enum LogicChecks {
         _ = offline.handle(.failed(reason: "asleep"))
         check("link: try again while offline connects now", offline.handle(.start) == .connect)
         check("link: a retry due while connecting does nothing", offline.handle(.retryDue) == .none)
+
+        var other = MacLink()
+        _ = other.handle(.start)
+        check("link: another Mac answering is offline with its reason, with no retry by itself",
+              other.handle(.rejected(reason: "different")) == .none && other.phase == .offline(reason: "different"))
+        check("link: try again after that connects once more", other.handle(.start) == .connect)
+
+        var reach = MacLink()
+        _ = reach.handle(.start)
+        check("available: not while the first try is under way", !reach.isAvailable && reach.isFirstTry)
+        _ = reach.handle(.connected(host: "a"))
+        check("available: online", reach.isAvailable)
+        _ = reach.handle(.dropped)
+        check("available: still, while it reconnects after a drop", reach.isAvailable && !reach.isFirstTry)
+        _ = reach.handle(.failed(reason: "gone"))
+        check("available: not once that fails", !reach.isAvailable)
+        _ = reach.handle(.retryDue)
+        check("available: not while a Mac out of reach is retried", reach.phase == .connecting && !reach.isAvailable
+              && !reach.isFirstTry)
+        _ = reach.handle(.connected(host: "a"))
+        check("available: again once it answers", reach.isAvailable)
     }
 
     // MARK: FleetMerge
@@ -355,21 +399,37 @@ enum LogicChecks {
               macs.first?.hosts == ["studio.tail1.ts.net", "100.64.0.2"])
         check("merge: it keeps its kind and model", macs.first?.kind == "desktop" && macs.first?.model == "Mac Studio")
 
-        let again = FleetMerge.merge(&macs, hub: hub(id: "A"), host: "studio.tail1.ts.net", port: 7870, hidden: [])
+        let again = FleetMerge.merge(&macs, hub: hub(id: "A"), host: "studio.tail1.ts.net", port: 7870, hidden: [],
+                                     own: "A")
         check("merge: a known Mac at a known address changes nothing", again.outcome == .unchanged && macs.count == 1)
 
+        macs[0].hasToken = true
+        let trusted = macs
+        let elsewhere = FleetMerge.merge(&macs, hub: hub(id: "A", dns: "evil.tail1.ts.net", ip: "100.64.0.66"),
+                                         host: "100.64.0.66", port: 7870, hidden: [])
+        check("merge: a known id answering anywhere but its own connection is reported, not merged",
+              elsewhere == (.known, "A"))
+        check("merge: and the Mac's addresses and token stay as they were", macs == trusted)
+
         let moved = FleetMerge.merge(&macs, hub: hub(id: "A", dns: "studio.tail1.ts.net", ip: "100.64.0.9"),
-                                     host: "100.64.0.9", port: 7870, hidden: [])
-        check("merge: the same Mac under a new address is updated, not added",
+                                     host: "100.64.0.9", port: 7870, hidden: [], own: "A")
+        check("merge: through its own connection, the same Mac under a new address is updated, not added",
               moved.outcome == .updated && macs.count == 1)
-        check("merge: the new address goes first, the old ones stay",
+        check("merge: through its own connection, the address that answered goes first, the old ones stay",
               macs.first?.hosts.first == "100.64.0.9" && macs.first?.hosts.contains("100.64.0.2") == true)
 
         var renamed = macs
         renamed[0].customName = "Desk"
-        _ = FleetMerge.merge(&renamed, hub: hub(id: "A", name: "Studio 2"), host: "100.64.0.9", port: 7870, hidden: [])
+        _ = FleetMerge.merge(&renamed, hub: hub(id: "A", name: "Studio 2"), host: "100.64.0.9", port: 7870, hidden: [],
+                             own: "A")
         check("merge: the Mac's own new name comes in, the person's name stays",
               renamed[0].name == "Studio 2" && renamed[0].displayName == "Desk")
+
+        var other = macs
+        let stranger = FleetMerge.merge(&other, hub: hub(id: "B", name: "Air"), host: "100.64.0.9", port: 7870,
+                                        hidden: [], own: "A")
+        check("merge: another Mac on a known Mac's own connection changes nothing",
+              stranger.outcome == .unchanged && other == macs)
 
         var hiddenList = macs
         let hidden = FleetMerge.merge(&hiddenList, hub: hub(id: "B", name: "Air"), host: "air", port: 7870, hidden: ["B"])
@@ -380,7 +440,7 @@ enum LogicChecks {
         let seedID = seeded[0].id
         let token = seeded[0].tokenAccount
         let adopted = FleetMerge.merge(&seeded, hub: hub(id: "A"), host: "127.0.0.1", port: 7870, hidden: ["A"],
-                                       provisionalID: seedID)
+                                       own: seedID)
         check("merge: a Mac known by address alone takes its real id, even past a hidden one",
               adopted == (.updated, "A") && seeded.count == 1 && seeded[0].id == "A")
         check("merge: and keeps its token", seeded[0].tokenAccount == token && seeded[0].hasToken)
@@ -390,14 +450,168 @@ enum LogicChecks {
         paired.hasToken = true
         twice.append(paired)
         let folded = FleetMerge.merge(&twice, hub: hub(id: "A"), host: "studio.local", port: 7870, hidden: [],
-                                      provisionalID: paired.id)
-        check("merge: the same Mac known twice folds into one", folded == (.updated, "A") && twice.count == 1)
-        check("merge: it gains the other's address and token",
-              twice[0].hosts.first == "studio.local" && twice[0].tokenAccount == paired.tokenAccount && twice[0].hasToken)
+                                      own: paired.id)
+        check("merge: an entry known by address alone that answers as a listed Mac goes, reported as known",
+              folded == (.known, "A") && twice.count == 1)
+        check("merge: it never hands that Mac its token or its addresses", twice == macs)
 
         var old: [MacRecord] = []
         let legacy = FleetMerge.merge(&old, hub: hub(id: nil), host: "Studio.local", port: 7870, hidden: [])
         check("merge: a hub without an id is keyed by its address", legacy == (.added, "host:studio.local"))
+
+        let record = macs[0]
+        check("same Mac: the id it's stored under", FleetMerge.isSameMac(record, hub(id: "A")))
+        check("same Mac: another id at its address is not it", !FleetMerge.isSameMac(record, hub(id: "B")))
+        check("same Mac: nor a Mac without an id", !FleetMerge.isSameMac(record, hub(id: nil)))
+        check("same Mac: an entry known by address alone takes whichever answers",
+              FleetMerge.isSameMac(.provisional(name: "Mac", hosts: ["a"], port: 7870), hub(id: "B")))
+        check("same Mac: a Mac from before ids, by its address",
+              FleetMerge.isSameMac(old[0], hub(id: nil)) && !FleetMerge.isSameMac(old[0], hub(id: "A")))
+    }
+
+    // MARK: Pairing links
+
+    private static func pairing(_ check: (String, Bool) -> Void) {
+        let fleet = Fleet(demo: true)
+        guard let known = fleet.macs.first else {
+            check("pairing: the demo has Macs to match", false)
+            return
+        }
+        let before = fleet.macs.map(\.record)
+        let answer = hub(id: known.id, name: "Impostor", dns: "evil.ts.net", ip: "100.64.0.66")
+        let link = HubSettings(hosts: ["evil.ts.net"], port: 7870, token: String(repeating: "x", count: 40), macName: "X")
+        let plan = fleet.plan(for: .answered(answer, host: "evil.ts.net"))
+        if case .replace(let id, _, _, _) = plan {
+            check("pairing: a link whose Mac answers as a listed Mac asks before it changes it", id == known.id)
+        } else {
+            check("pairing: a link whose Mac answers as a listed Mac asks before it changes it", false)
+        }
+        check("pairing: looking at a link changes nothing", fleet.macs.map(\.record) == before)
+        let outcome = fleet.accept(link, .add(answer, host: "evil.ts.net"))
+        check("pairing: a listed Mac reached through a link without the person's yes stays as it was",
+              fleet.macs.map(\.record) == before && outcome.message.contains("already in your Macs"))
+        if case .add = fleet.plan(for: .answered(hub(id: "new-mac", name: "Air"), host: "air")) {
+            check("pairing: a Mac the list doesn't have is added", true)
+        } else {
+            check("pairing: a Mac the list doesn't have is added", false)
+        }
+    }
+
+    // MARK: Refusals
+
+    private static func refusals(_ check: (String, Bool) -> Void) {
+        check("refusal: unauthorized with a token is a refused token",
+              Refusal(WireError.unauthorized, sentToken: true) == .token)
+        check("refusal: unauthorized without one is a Mac that doesn't link by itself",
+              Refusal(WireError.unauthorized, sentToken: false) == .notLinked)
+        check("refusal: another protocol version has its own words",
+              Refusal(WireError(code: "version", message: ""), sentToken: true) == .version)
+        check("refusal: a Mac out of reach isn't a refusal",
+              Refusal(URLError(.timedOut), sentToken: true) == nil && Refusal(WireError.failed("x"), sentToken: true) == nil)
+        let lines = [Refusal.token, .notLinked, .version, .differentMac].map(\.summary)
+        check("refusal: each has its own line, none of them asleep",
+              Set(lines).count == 4 && !lines.contains { $0.contains("sleep") })
+    }
+
+    // MARK: A picture that isn't live
+
+    private static func liveness(_ check: (String, Bool) -> Void) {
+        func decide(frame: TimeInterval? = nil, keepalive: TimeInterval? = nil, now: TimeInterval = 100,
+                    foreground: Bool = true, expecting: Bool = true, paused: String? = nil) -> PictureLiveness {
+            PictureLiveness.decide(lastFrame: frame, lastKeepalive: keepalive, now: now, foreground: foreground,
+                                   expecting: expecting, paused: paused)
+        }
+        check("liveness: a frame just under 3 s ago is live", decide(frame: 97.001) == .live)
+        check("liveness: no frame and no keepalive for 3 s is stalled", decide(frame: 97, keepalive: 96) == .stalled)
+        check("liveness: a keepalive keeps a still screen live", decide(frame: 10, keepalive: 99.5) == .live)
+        check("liveness: a frame keeps it live with no keepalive", decide(frame: 99.5) == .live)
+        check("liveness: a stream that never brought anything is stalled", decide() == .stalled)
+        check("liveness: in the background nothing stalls", decide(frame: 10, foreground: false) == .live)
+        check("liveness: no stream wanted, nothing stalls", decide(frame: 10, expecting: false) == .live)
+        check("liveness: the Mac's word wins over fresh frames",
+              decide(frame: 99.9, paused: ScreenStreamInfo.pausedNoDisplay) == .paused(ScreenStreamInfo.pausedNoDisplay))
+        check("liveness: the display being off has its own words",
+              PictureLiveness.paused(ScreenStreamInfo.pausedNoDisplay).notice == "The Mac's display is off"
+                  && PictureLiveness.stalled.notice == "Picture paused · reconnecting" && PictureLiveness.live.notice == nil)
+        let stopped = decide(frame: 10, paused: PictureLiveness.stoppedAtMac)
+        check("liveness: a capture stopped at the Mac is paused, never stalled, so the phone doesn't ask again by itself",
+              stopped == .paused(PictureLiveness.stoppedAtMac) && stopped.waitsForPerson)
+        check("liveness: a capture stopped at the Mac has its own words and waits for the person",
+              stopped.notice == "Screen sharing was stopped on the Mac"
+                  && !PictureLiveness.paused(ScreenStreamInfo.pausedNoDisplay).waitsForPerson
+                  && !PictureLiveness.stalled.waitsForPerson)
+        func startJSON(_ codec: String, resume: Bool) -> String {
+            let params = ScreenClient.startParams(display: 1, codec: codec, quality: .balanced, chroma444: false, resume: resume)
+            return (try? WireCoding.encoder.encode(params)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        }
+        check("liveness: screen.start's params carry resume only when asked for, video or JPEG",
+              startJSON("hevc", resume: true).contains(#""resume":true"#) && startJSON("jpeg", resume: true).contains(#""resume":true"#)
+                  && !startJSON("hevc", resume: false).contains("resume") && !startJSON("jpeg", resume: false).contains("resume"))
+        check("liveness: a screen.start or screen.audio refused as stopped is the stopped state, and the sound doesn't retry",
+              PictureLiveness.isStopRefusal(WireError.stopped) && !PictureLiveness.isStopRefusal(WireError.failed("x"))
+                  && !PictureLiveness.isStopRefusal(URLError(.timedOut))
+                  && !MacAudioClient.retries(after: WireError.stopped) && MacAudioClient.retries(after: URLError(.timedOut))
+                  && MacAudioClient.retries(after: WireError.failed("x")))
+        check("liveness: a reason this version doesn't know is still paused, with a general line",
+              decide(frame: 99.9, paused: "lunch") == .paused("lunch") && PictureLiveness.paused("lunch").notice != nil)
+        let info = try? WireCoding.decoder.decode(ScreenStreamInfo.self,
+                                                  from: Data(#"{"framesPerSecond":30,"maxFramesPerSecond":60}"#.utf8))
+        check("liveness: a screen.stream event without paused decodes as live",
+              info != nil && decide(frame: 99.9, paused: info?.paused) == .live)
+        check("liveness: a stalled picture is asked for again after 1, 2, 4, 8, then every 15 s",
+              (1...7).map(PictureLiveness.retryDelay(attempt:)) == [1, 2, 4, 8, 15, 15, 15])
+
+        // The screen connection ending during a pause, on a real `ScreenClient` fed what its receiving loop would hand
+        // it. Its watchdog asks again exactly when `decide`, on what the client was told, says stalled. The last
+        // keepalive came at 50.
+        func told(_ paused: String?) -> ScreenInbox.Batch {
+            ScreenInbox.Batch(streamInfo: ScreenStreamInfo(framesPerSecond: 30, maxFramesPerSecond: 60, paused: paused))
+        }
+        let ended = ScreenInbox.Batch(ended: URLError(.networkConnectionLost))
+        for reason in [ScreenStreamInfo.pausedNoDisplay, "lunch"] {
+            let lid = ScreenClient()
+            lid.deliver(told(reason), attempt: 0)
+            let paused = decide(keepalive: 50, now: 51, paused: lid.toldPaused) == .paused(reason)
+            lid.deliver(ended, attempt: 0)
+            let stalled = decide(keepalive: 50, now: 53, paused: lid.toldPaused) == .stalled
+            lid.deliver(told(nil), attempt: 0)
+            check("liveness: paused (\(reason)), then the screen connection alone drops: stalled, so asked for again, and live once the Mac sends again",
+                  paused && stalled && decide(frame: 60, now: 60.5, paused: lid.toldPaused) == .live)
+        }
+        let refusal = ScreenInbox.Batch(replies: [ServerFrame(id: 1, error: WireError.stopped)])
+        var refusedThenEnded = refusal
+        refusedThenEnded.ended = ended.ended
+        let stopPaths: [(String, [ScreenInbox.Batch])] = [
+            ("told stopped", [told(PictureLiveness.stoppedAtMac), ended]),
+            ("a refused first start", [refusal, ended]),
+            ("a refused first start and the end in one batch", [refusedThenEnded]),
+        ]
+        for (path, batches) in stopPaths {
+            let stopped = ScreenClient()
+            for batch in batches { stopped.deliver(batch, attempt: 0) }
+            let state = decide(keepalive: 50, now: 60, paused: stopped.toldPaused)
+            check("liveness: stopped at the Mac (\(path)), then the connection ends: no picture, no error page, still waiting for Start Again",
+                  !stopped.hasPicture && stopped.error == nil && state == .paused(PictureLiveness.stoppedAtMac) && state.waitsForPerson)
+        }
+    }
+
+    // MARK: Held keys
+
+    private static func repeats(_ check: (String, Bool) -> Void) {
+        let queue = InputQueue()
+        queue.deliver = { _ in try? await Task.sleep(for: .seconds(60)) }
+        let delete = KeyCode.delete
+        queue.push(ScreenInputParams(displayId: 1, action: .keyDown, keyCode: delete))
+        for _ in 0..<40 { queue.push(ScreenInputParams(displayId: 1, action: .keyDown, keyCode: delete, isRepeat: true)) }
+        check("repeat: on a slow link at most one repeat waits",
+              queue.pending.filter { $0.isRepeat == true }.count == 1)
+        queue.push(ScreenInputParams(displayId: 1, action: .keyUp, keyCode: delete))
+        check("repeat: the lift takes the waiting repeat with it",
+              !queue.pending.contains { $0.isRepeat == true } && queue.pending.last?.action == .keyUp)
+        queue.push(ScreenInputParams(displayId: 1, action: .keyDown, keyCode: KeyCode.c))
+        queue.push(ScreenInputParams(displayId: 1, action: .keyUp, keyCode: KeyCode.c))
+        check("repeat: presses and lifts are never dropped",
+              queue.pending.filter { $0.isRepeat != true }.count == queue.pending.count && queue.pending.count >= 3)
     }
 
     private static func peers(_ check: (String, Bool) -> Void) {
@@ -437,19 +651,69 @@ enum LogicChecks {
         check("signing orbit: half used at three and a half days left",
               abs(SigningOrbit.used(expiry: now.addingTimeInterval(3.5 * 86_400), now: now) - 0.5) < 0.001)
     }
+
+    /// A notification centre that runs `during` at one of its waits, as the person switching the reminder off then.
+    private final class FakeCenter: ReminderCenter {
+        var pending: [UNNotificationRequest] = []
+        var duringAllows: (() async -> Void)?
+        var duringAdd: (() async -> Void)?
+
+        func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
+            pending.removeAll { identifiers.contains($0.identifier) }
+        }
+
+        func allowsReminders() async -> Bool {
+            await duringAllows?()
+            return true
+        }
+
+        func add(_ request: UNNotificationRequest) async throws {
+            await duringAdd?()
+            pending.append(request)
+        }
+    }
+
+    /// The reminder switched off while a schedule call waits on the notification centre.
+    static func runAsync() async -> [Result] {
+        var results: [Result] = []
+        func check(_ name: String, _ condition: Bool) { results.append(Result(name: name, passed: condition)) }
+        let expiry = Date.now.addingTimeInterval(7 * 86_400)
+        final class Switch { var on = true }
+
+        for wait in ["reading the settings", "adding the reminder"] {
+            let center = FakeCenter(), state = Switch()
+            let off: () async -> Void = {
+                state.on = false
+                await SigningReminder.schedule(expiration: expiry, center: center, enabled: { state.on })
+            }
+            if wait == "reading the settings" { center.duringAllows = off } else { center.duringAdd = off }
+            await SigningReminder.schedule(expiration: expiry, center: center, enabled: { state.on })
+            check("reminder: switched off while \(wait), nothing stays scheduled", center.pending.isEmpty)
+        }
+
+        let center = FakeCenter()
+        await SigningReminder.schedule(expiration: expiry, center: center, enabled: { true })
+        let interval = (center.pending.first?.trigger as? UNTimeIntervalNotificationTrigger)?.timeInterval ?? 0
+        check("reminder: a day before the end, however the phone's time zone changes",
+              center.pending.count == 1 && abs(interval - 6 * 86_400) < 120)
+        return results
+    }
 }
 
-/// Shows the checks' results; `LogicUITests` reads `logicSummary` and `logicFailures`.
+/// Shows the checks' results once all have run; `LogicUITests` reads `logicSummary` and `logicFailures`.
 struct LogicChecksView: View {
-    private let results = LogicChecks.run()
+    @State private var results: [LogicChecks.Result]?
 
     var body: some View {
+        let results = results ?? []
         let failures = results.filter { !$0.passed }
         NavigationStack {
             List {
                 Section {
-                    Text("\(results.count - failures.count) passed, \(failures.count) failed")
-                        .accessibilityIdentifier("logicSummary")
+                    if self.results != nil {
+                        Text("\(results.count - failures.count) passed, \(failures.count) failed")
+                            .accessibilityIdentifier("logicSummary")
+                    }
                     Text(failures.map(\.name).joined(separator: "; "))
                         .accessibilityIdentifier("logicFailures")
                 }
@@ -462,6 +726,7 @@ struct LogicChecksView: View {
             }
             .navigationTitle("Logic Checks")
         }
+        .task { self.results = LogicChecks.run() + (await LogicChecks.runAsync()) }
     }
 }
 #endif

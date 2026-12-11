@@ -27,21 +27,23 @@ enum SigningReminder {
             + "you're set. If not, keep this iPhone near a Mac with Blackhole, or tap Renew Now in Settings."
     }
 
-    /// Replaces any pending reminder with one for `expiration`.
-    static func schedule(expiration: Date?) async {
-        let center = UNUserNotificationCenter.current()
+    /// Replaces any pending reminder with one for `expiration`. The switch is read again after each wait: turned off
+    /// meanwhile, nothing stays scheduled.
+    static func schedule(expiration: Date?, center: some ReminderCenter = UNUserNotificationCenter.current(),
+                         enabled: () -> Bool = { isEnabled }) async {
         center.removePendingNotificationRequests(withIdentifiers: [identifier])
-        guard let expiration, let date = fireDate(expiration: expiration, now: .now, enabled: isEnabled) else { return }
-        let settings = await center.notificationSettings()
-        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
+        guard let expiration, let date = fireDate(expiration: expiration, now: .now, enabled: enabled()) else { return }
+        guard await center.allowsReminders(), enabled() else { return }
         let content = UNMutableNotificationContent()
         content.title = "Blackhole needs renewing"
         content.body = body(expiration: expiration)
         content.sound = .default
-        let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        // An interval, not a time of day: it fires a day before the signing ends wherever the phone has gone since.
         let request = UNNotificationRequest(identifier: identifier, content: content,
-                                            trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false))
+                                            trigger: UNTimeIntervalNotificationTrigger(timeInterval: date.timeIntervalSinceNow,
+                                                                                       repeats: false))
         try? await center.add(request)
+        if !enabled() { center.removePendingNotificationRequests(withIdentifiers: [identifier]) }
     }
 
     /// Asks once, when there's something to remind about; a no is kept and the app's own footer still warns.
@@ -51,5 +53,19 @@ enum SigningReminder {
         guard await center.notificationSettings().authorizationStatus == .notDetermined else { return }
         _ = try? await center.requestAuthorization(options: [.alert, .sound])
         await schedule(expiration: expiration)
+    }
+}
+
+/// What the reminder needs of the notification centre, so the logic checks can stand in for it.
+protocol ReminderCenter {
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String])
+    func allowsReminders() async -> Bool
+    func add(_ request: UNNotificationRequest) async throws
+}
+
+extension UNUserNotificationCenter: ReminderCenter {
+    func allowsReminders() async -> Bool {
+        let status = await notificationSettings().authorizationStatus
+        return status == .authorized || status == .provisional
     }
 }

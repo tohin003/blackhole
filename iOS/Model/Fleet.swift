@@ -31,14 +31,16 @@ final class Fleet {
         let defaults = UserDefaults.standard
         hidden = demo ? [] : Set(defaults.stringArray(forKey: Self.hiddenKey) ?? [])
         if demo {
+            #if DEBUG
             macs = DemoHub.fleet(empty: defaults.bool(forKey: "demoEmpty"))
             findings = DemoHub.findings(macs)
             macs.forEach(wire)
+            #endif
             return
         }
         var records = (defaults.data(forKey: Self.macsKey)).flatMap { try? JSONDecoder().decode([MacRecord].self, from: $0) } ?? []
         if !defaults.bool(forKey: Self.seededKey) {
-            // The Mac baked into the build seeds the list, once.
+            // The Mac an older build saved, or the one baked into the build, seeds the list, once.
             let built = HubSettings.load()
             if !built.hosts.isEmpty {
                 var seed = MacRecord.provisional(name: built.macName, hosts: built.hosts, port: built.port)
@@ -50,6 +52,8 @@ final class Fleet {
             }
             defaults.set(true, forKey: Self.seededKey)
         }
+        // Only after the seed has read them.
+        HubSettings.forgetSaved()
         macs = records.map { MacConnection(record: $0) }
         macs.forEach(wire)
         save()
@@ -59,9 +63,13 @@ final class Fleet {
 
     var online: [MacConnection] { macs.filter(\.isOnline) }
 
-    /// When the app's signing ends (made up in the demo, which has no profile).
+    /// When the app's signing ends, to show (made up in the demo, which has no profile). The reminder is scheduled from
+    /// the profile's date alone (`SigningInfo`).
     var signingExpiry: Date? {
-        isDemo ? DemoHub.signingExpiry : SigningInfo.expiration
+        #if DEBUG
+        if isDemo { return DemoHub.signingExpiry }
+        #endif
+        return SigningInfo.expiration
     }
 
     /// The Mac that renews the app: the one whose renewal record is newest.
@@ -82,11 +90,13 @@ final class Fleet {
         if active { Task { await discover() } }
     }
 
-    /// Pull to refresh: every Mac that isn't online tries again now, the online ones report afresh, and the tailnet is
-    /// looked over.
+    /// Pull to refresh: every Mac that isn't online tries again now, the online ones report afresh, all at once so a
+    /// slow one holds up no other, and the tailnet is looked over.
     func refresh() async {
-        for mac in macs {
-            if mac.isOnline { await mac.refresh() } else { mac.start() }
+        await withTaskGroup(of: Void.self) { group in
+            for mac in macs {
+                if mac.isOnline { group.addTask { await mac.refresh() } } else { mac.start() }
+            }
         }
         await discover()
     }
@@ -131,6 +141,9 @@ final class Fleet {
                     case .added:
                         next.append(PeerFinding(peer: peer, status: .linked))
                         toast = ToastEvent(message: "Found \(hub.macName). It's in your Macs now.", level: "info")
+                    case .known:
+                        // Not the address that Mac is known at: it stays as it is, and the person sees the clash.
+                        next.append(PeerFinding(peer: peer, status: .answersAs(knownName(hub, host: host))))
                     default:
                         next.append(PeerFinding(peer: peer, status: .linked))
                     }
@@ -168,19 +181,26 @@ final class Fleet {
 
     // MARK: Adding and removing
 
-    /// The typed-name fallback: a Tailscale name or address. Nil when it worked, else what went wrong.
-    func add(host: String) async -> String? {
+    /// The typed-name fallback: a Tailscale name or address. What came of it, and whether a Mac was added.
+    func add(host: String) async -> (message: String, added: Bool) {
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !host.isEmpty else { return "Type the Mac's Tailscale name." }
+        guard !host.isEmpty else { return ("Type the Mac's Tailscale name.", false) }
         switch await Self.probe(hosts: [host], port: WireProtocol.defaultPort, token: nil) {
         case .answered(let hub, let answered):
-            adopt(hub: hub, host: answered, port: WireProtocol.defaultPort, token: nil)
-            return nil
+            if adopt(hub: hub, host: answered, port: WireProtocol.defaultPort, token: nil) == .known {
+                return ("\(host) answers as \(knownName(hub, host: answered)), already in your Macs. Nothing changed.", false)
+            }
+            return ("Added \(hub.macName).", true)
         case .refused:
-            return "\(host) runs Blackhole but doesn't link devices by itself. Open the pairing link from Blackhole's menu on that Mac."
+            return ("\(host) runs Blackhole but doesn't link devices by itself. Open the pairing link from Blackhole's menu on that Mac.", false)
         case .noAnswer:
-            return "No Blackhole answered at \(host). Check the name, that the Mac is awake, and that Blackhole is installed on it."
+            return ("No Blackhole answered at \(host). Check the name, that the Mac is awake, and that Blackhole is installed on it.", false)
         }
+    }
+
+    /// The name in the list of the Mac this answer is from, for one that's in it.
+    private func knownName(_ hub: HubInfo, host: String) -> String {
+        mac(hub.id ?? "host:" + host.lowercased())?.name ?? hub.macName
     }
 
     /// A Mac the person removed, back in the list.
@@ -192,28 +212,74 @@ final class Fleet {
         findings = findings.map { $0.id == finding.id ? PeerFinding(peer: $0.peer, status: .linked) : $0 }
     }
 
-    /// `blackhole://pair?hosts=…&token=…`: the Mac joins the list with its token, even while it's out of reach.
-    func applyPairing(_ url: URL) async -> String? {
-        guard let paired = HubSettings.fromPairingLink(url) else { return nil }
-        if case .answered(let hub, let host) = await Self.probe(hosts: paired.hosts, port: paired.port, token: paired.token) {
-            adopt(hub: hub, host: host, port: paired.port, token: paired.token)
-            return hub.macName
+    /// What a pairing link (`blackhole://pair?hosts=…&token=…`) would do, worked out by asking its Mac, before anything
+    /// changes. Any app or web page can open such a link, so a Mac already in the list changes only when the person
+    /// confirms it (`PairingPlan.replace`).
+    enum PairingPlan {
+        /// A Mac the list doesn't have answered: it joins with the link's token.
+        case add(HubInfo, host: String)
+        /// Nothing answered: the Mac joins by the link's name and addresses, and connects once it's in reach.
+        case addUnreached
+        /// A Mac already in the list answered: the link's token and addresses go to it only if the person says so.
+        case replace(id: String, name: String, hub: HubInfo, host: String)
+        /// A Blackhole answered and refused the link's token.
+        case refused
+    }
+
+    func review(_ link: HubSettings) async -> PairingPlan {
+        plan(for: await Self.probe(hosts: link.hosts, port: link.port, token: link.token))
+    }
+
+    /// What a link whose Mac answered so would do. Changes nothing.
+    func plan(for answer: ProbeResult) -> PairingPlan {
+        switch answer {
+        case .answered(let hub, let host):
+            if let known = mac(hub.id ?? "host:" + host.lowercased()) {
+                return .replace(id: known.id, name: known.name, hub: hub, host: host)
+            }
+            return .add(hub, host: host)
+        case .refused:
+            return .refused
+        case .noAnswer:
+            return .addUnreached
         }
-        var record = MacRecord.provisional(name: paired.macName, hosts: paired.hosts, port: paired.port)
-        Keychain.write(record.tokenAccount, paired.token)
-        record.hasToken = true
-        let mac = MacConnection(record: record)
-        wire(mac)
-        macs.append(mac)
-        if active { mac.start() }
-        save()
-        return paired.macName
+    }
+
+    /// Carries out a reviewed link (for `.replace`, once the person has confirmed it), and says what happened.
+    func accept(_ link: HubSettings, _ plan: PairingPlan) -> ToastEvent {
+        switch plan {
+        case .add(let hub, let host):
+            if adopt(hub: hub, host: host, port: link.port, token: link.token) == .known {
+                return ToastEvent(message: "\(knownName(hub, host: host)) is already in your Macs. Nothing changed.",
+                                  level: "info")
+            }
+            return ToastEvent(message: "Linked \(hub.macName).", level: "info")
+        case .replace(let id, let name, let hub, let host):
+            guard mac(id) != nil else { return ToastEvent(message: "\(name) is no longer in your Macs.", level: "error") }
+            fold(hub: hub, host: host, port: link.port, hidden: [], own: id, token: link.token)
+            return ToastEvent(message: "\(name) now uses this link's token.", level: "info")
+        case .addUnreached:
+            var record = MacRecord.provisional(name: link.macName, hosts: link.hosts, port: link.port)
+            Keychain.write(record.tokenAccount, link.token)
+            record.hasToken = true
+            let mac = MacConnection(record: record)
+            wire(mac)
+            macs.append(mac)
+            if active { mac.start() }
+            save()
+            return ToastEvent(message: "Added \(link.macName). It isn't answering yet; it connects once it's in reach.",
+                              level: "info")
+        case .refused:
+            return ToastEvent(message: "That Mac refused this link's token. Copy a fresh pairing link from Blackhole's menu on it.",
+                              level: "error")
+        }
     }
 
     /// The person added this Mac themselves: it comes back even if they removed it before.
-    private func adopt(hub: HubInfo, host: String, port: Int, token: String?) {
+    @discardableResult
+    private func adopt(hub: HubInfo, host: String, port: Int, token: String?) -> FleetMerge.Outcome {
         if let id = hub.id { hidden.remove(id) }
-        fold(hub: hub, host: host, port: port, hidden: [], token: token)
+        return fold(hub: hub, host: host, port: port, hidden: [], token: token)
     }
 
     func remove(_ id: String) {
@@ -236,23 +302,24 @@ final class Fleet {
 
     // MARK: The list
 
-    /// Folds a Mac's answer into the list; the connections follow the records.
+    /// Folds a Mac's answer into the list (`FleetMerge.merge`; `own` is the entry whose own connection it came
+    /// through, or that the person confirmed it is); the connections follow the records. A token goes only to a Mac
+    /// this answer added or changed, never to one it left as it was.
     @discardableResult
-    private func fold(hub: HubInfo, host: String, port: Int, hidden: Set<String>, provisionalID: String? = nil,
+    private func fold(hub: HubInfo, host: String, port: Int, hidden: Set<String>, own: String? = nil,
                       token: String? = nil) -> FleetMerge.Outcome {
         var records = macs.map(\.record)
         let before = records
-        let (outcome, id) = FleetMerge.merge(&records, hub: hub, host: host, port: port, hidden: hidden,
-                                             provisionalID: provisionalID)
+        let (outcome, id) = FleetMerge.merge(&records, hub: hub, host: host, port: port, hidden: hidden, own: own)
         guard outcome != .hidden else { return outcome }
-        if let token, let index = records.firstIndex(where: { $0.id == id }) {
+        if let token, outcome != .known, let index = records.firstIndex(where: { $0.id == id }) {
             Keychain.write(records[index].tokenAccount, token)
             records[index].hasToken = true
         }
         var next: [MacConnection] = []
         for record in records {
             let existing = macs.first { $0.id == record.id }
-                ?? (record.id == id ? provisionalID.flatMap { pid in macs.first { $0.id == pid } } : nil)
+                ?? (record.id == id ? own.flatMap { own in macs.first { $0.id == own } } : nil)
             if let existing {
                 existing.update(record)
                 next.append(existing)
@@ -276,11 +343,12 @@ final class Fleet {
         mac.onToast = { [weak self] toast in self?.toast = toast }
         mac.onHello = { [weak self] mac, hub, host in
             guard let self else { return }
-            // shortcut: a Mac that answers at a stored address with another id is left as it is (an address reused
-            // by another Mac); the list follows ids only for entries the phone knew by address alone.
-            guard mac.record.isProvisional || hub.id == mac.id else { return }
-            fold(hub: hub, host: host, port: mac.record.port, hidden: [],
-                 provisionalID: mac.record.isProvisional ? mac.id : nil)
+            if fold(hub: hub, host: host, port: mac.record.port, hidden: [], own: mac.id) == .known {
+                // An entry known by address alone turned out to be a Mac the list has: that one stays as it was.
+                toast = ToastEvent(message: "\(knownName(hub, host: host)) was already in your Macs, so the entry added for it was removed.",
+                                   level: "info")
+                return
+            }
             Task { await SigningReminder.askIfUndecided(expiration: SigningInfo.expiration) }
             // The first Mac to answer since the app came to the front is the one to ask about the others.
             if lastDiscovery.map({ Date.now.timeIntervalSince($0) > 60 }) ?? true { Task { await discover() } }
@@ -304,6 +372,8 @@ struct PeerFinding: Identifiable {
         case removed(HubInfo)
         /// Runs Blackhole, but links devices only with its pairing link.
         case needsPairing
+        /// Answered as this Mac in the list, at an address the list doesn't have for it: left as it is.
+        case answersAs(String)
         case notInstalled
         case offline
     }

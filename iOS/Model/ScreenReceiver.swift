@@ -36,8 +36,8 @@ nonisolated enum ScreenReceiver {
 
     /// Receives until the connection ends. `wake` is called when the inbox has something new for the main thread.
     @concurrent
-    static func run(_ inputs: AsyncStream<ScreenInput>, inbox: ScreenInbox, feedback: ScreenFeedbackSender,
-                    meter: StreamMeter, wake: @escaping @Sendable () -> Void) async {
+    static func run(_ inputs: AsyncStream<ScreenInput>, inbox: ScreenInbox, heard: ScreenHeard,
+                    feedback: ScreenFeedbackSender, meter: StreamMeter, wake: @escaping @Sendable () -> Void) async {
         var video = VideoReceiver(feedback: feedback)
         func post(_ add: (inout ScreenInbox.Batch) -> Void) {
             if inbox.post(add) { wake() }
@@ -77,6 +77,7 @@ nonisolated enum ScreenReceiver {
             case .transportStarted:
                 continue
             case .transport(let event):
+                if case .frame = event { heard.frame() } else { heard.keepalive() }
                 switch event {
                 case .frame(let frame):
                     show(frame.data, overUDP: true, hubClockOffset: frame.hubClockOffset)
@@ -102,6 +103,11 @@ nonisolated enum ScreenReceiver {
             }
             switch message {
             case .data(let data):
+                if data.first == VideoFrameMessage.kind || data.first == ScreenFrameHeader.jpegKind {
+                    heard.frame()
+                } else {
+                    heard.keepalive()
+                }
                 switch data.first {
                 case VideoFrameMessage.kind:
                     show(data, overUDP: false)
@@ -126,6 +132,7 @@ nonisolated enum ScreenReceiver {
                     break
                 }
             case .string(let text):
+                heard.keepalive()
                 guard let frame = try? WireCoding.decoder.decode(ServerFrame.self, from: Data(text.utf8)) else { break }
                 if frame.id != nil {
                     post { $0.replies.append(frame) }

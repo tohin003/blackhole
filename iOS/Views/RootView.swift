@@ -5,12 +5,15 @@ import SwiftUI
 struct RootView: View {
     enum Sheet: Identifiable, Hashable {
         case add, settings, more(String)
+        /// A pairing link opened from outside the app: what it would add, before anything is added.
+        case pairing(URL)
 
         var id: String {
             switch self {
             case .add: "add"
             case .settings: "settings"
             case .more(let id): "more-" + id
+            case .pairing: "pairing"
             }
         }
     }
@@ -44,6 +47,8 @@ struct RootView: View {
                     })
                     .presentationDetents([.medium, .large])
                 }
+            case .pairing(let url):
+                PairingSheet(link: url)
             }
         }
         .overlay(alignment: .top) {
@@ -55,27 +60,22 @@ struct RootView: View {
             fleet.setActive(inFront)
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
-            if phase == .active { Task { await SigningReminder.schedule(expiration: fleet.signingExpiry) } }
+            if phase == .active { Task { await SigningReminder.schedule(expiration: SigningInfo.expiration) } }
         }
         // A Mac that's gone (removed, or folded into another entry) takes its screen with it.
         .onChange(of: fleet.macs.map(\.id)) { _, ids in
             path.removeAll { !ids.contains($0) }
         }
+        // Any app or web page can open a pairing link: it shows what it would add, and adds nothing until asked.
         .onOpenURL { url in
-            Task { await open(url) }
+            if url.host == "pair" { sheet = .pairing(url) }
         }
+        #if DEBUG
         .task { applyLaunchArguments() }
+        #endif
     }
 
-    private func open(_ url: URL) async {
-        guard url.host == "pair" else { return }
-        if let name = await fleet.applyPairing(url) {
-            fleet.toast = ToastEvent(message: "Linked \(name).", level: "info")
-        } else {
-            fleet.toast = ToastEvent(message: "That pairing link isn't complete.", level: "error")
-        }
-    }
-
+    #if DEBUG
     /// `-demoOpen screen|more|add|settings` opens a place at launch, for screenshots and checks.
     private func applyLaunchArguments() {
         let first = fleet.online.first?.id
@@ -87,6 +87,7 @@ struct RootView: View {
         default: break
         }
     }
+    #endif
 }
 
 /// A short message at the top of the screen for failures and confirmations.

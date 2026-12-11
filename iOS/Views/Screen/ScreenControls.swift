@@ -141,14 +141,15 @@ struct ScreenControls {
 
 /// The controls down a landscape margin: a 44-point glass circle each, icon only (VoiceOver and the large content
 /// viewer still have the names). A switch that's on shows filled, on Starlight glass. On a short screen they close
-/// up, and scroll if even that's too tall.
+/// up; in the short, wide room above a keyboard they stand three to a row; they scroll only if even that's too tall.
 struct ScreenControlColumn: View {
     var controls: ScreenControls
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
+        ViewThatFits(in: [.horizontal, .vertical]) {
             column(spacing: 8)
             column(spacing: 3)
+            rows(of: 3, spacing: 8)
             ScrollView {
                 column(spacing: 8)
                     .padding(.vertical, 2)
@@ -170,6 +171,23 @@ struct ScreenControlColumn: View {
                 ForEach(controls.columnItems, id: \.self) { item in
                     controls.control(item)
                         .accessibilityShowsLargeContentViewer()
+                }
+            }
+        }
+    }
+
+    /// The column's order, read across and then down.
+    private func rows(of count: Int, spacing: CGFloat) -> some View {
+        let items = controls.columnItems
+        return GlassEffectContainer(spacing: spacing) {
+            Grid(horizontalSpacing: spacing, verticalSpacing: spacing) {
+                ForEach(Array(stride(from: 0, to: items.count, by: count)), id: \.self) { start in
+                    GridRow {
+                        ForEach(items[start..<min(start + count, items.count)], id: \.self) { item in
+                            controls.control(item)
+                                .accessibilityShowsLargeContentViewer()
+                        }
+                    }
                 }
             }
         }

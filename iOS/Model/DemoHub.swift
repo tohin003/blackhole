@@ -1,8 +1,10 @@
 import UIKit
 
-/// The demo (`-demo YES`): a made-up fleet that answers requests itself, so every screen can be shown and tested in a
-/// simulator with no Mac. `-demoEmpty YES` starts with no Macs. Nothing connects.
+/// The demo (`-demo YES`, debug builds only): a made-up fleet that answers requests itself, so every screen can be
+/// shown and tested in a simulator with no Mac. `-demoEmpty YES` starts with no Macs. Nothing connects. A release build
+/// has no made-up Macs or date, and no Mac in it is ever a demo one.
 enum DemoHub {
+    #if DEBUG
     static var isOn: Bool { UserDefaults.standard.bool(forKey: "demo") }
 
     static let signingExpiry = Date.now.addingTimeInterval(4.6 * 86_400)
@@ -54,6 +56,9 @@ enum DemoHub {
                                                   ip: "100.88.12.31", online: true), status: .needsPairing))
         return list
     }
+    #else
+    static let isOn = false
+    #endif
 
     /// The made-up Mac's volume, mute and brightness, as changed from the phone.
     static var levels = MacLevels(volume: 0.62, muted: false, brightness: 0.45)

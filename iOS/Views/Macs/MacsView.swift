@@ -10,7 +10,7 @@ struct MacsView: View {
     @Environment(Fleet.self) private var fleet
     @AppStorage("macs.showAll") private var showAll = false
 
-    private var available: [MacConnection] { fleet.macs.filter { $0.isOnline || $0.isConnecting } }
+    private var available: [MacConnection] { fleet.macs.filter(\.isAvailable) }
     private var shown: [MacConnection] { showAll ? fleet.macs : available }
 
     var body: some View {
@@ -26,7 +26,9 @@ struct MacsView: View {
                     }
                     .pickerStyle(.segmented)
                     .controlSize(.large)
-                    if shown.isEmpty {
+                    if shown.isEmpty, fleet.macs.contains(where: \.isFirstTry) {
+                        connecting
+                    } else if shown.isEmpty {
                         noneAvailable
                     } else {
                         ForEach(shown) { mac in
@@ -89,6 +91,17 @@ struct MacsView: View {
         }
     }
 
+    /// The app just came to the front and no Mac has answered yet, either way.
+    private var connecting: some View {
+        HStack(spacing: 10) {
+            ProgressView()
+            Text("Connecting to your Macs…")
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 32)
+    }
+
     private var noneAvailable: some View {
         VStack(spacing: 10) {
             Text("No Mac is answering right now")
@@ -121,7 +134,7 @@ private struct SigningFooter: View {
                         Text("Renews by itself when a Mac is nearby")
                             .foregroundStyle(.tertiary)
                     } else {
-                        Text("Development build, no signing deadline")
+                        Text("This build's signing date can't be read")
                             .foregroundStyle(.secondary)
                     }
                 }

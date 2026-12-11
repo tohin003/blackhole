@@ -49,7 +49,7 @@ struct SettingsView: View {
                             .font(.footnote)
                             .foregroundStyle(expiry.timeIntervalSinceNow < 86_400 ? Color.orange : Color.secondary)
                     } else {
-                        Text("A development build, with no signing deadline")
+                        Text("This build's signing date can't be read")
                     }
                 }
             }
@@ -95,8 +95,8 @@ struct SettingsView: View {
             Toggle("Remind Me a Day Before", systemImage: "bell.badge", isOn: $remind)
                 .onChange(of: remind) { _, on in
                     Task {
-                        if on { await SigningReminder.askIfUndecided(expiration: fleet.signingExpiry) }
-                        await SigningReminder.schedule(expiration: fleet.signingExpiry)
+                        if on { await SigningReminder.askIfUndecided(expiration: SigningInfo.expiration) }
+                        await SigningReminder.schedule(expiration: SigningInfo.expiration)
                         await readNotifications()
                     }
                 }

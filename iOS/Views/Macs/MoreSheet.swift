@@ -225,7 +225,10 @@ struct MoreSheet: View {
             Button("Try Again", systemImage: "arrow.clockwise") { mac.start() }
                 .disabled(mac.isConnecting)
         } footer: {
-            Text("Check that the Mac is awake, with Blackhole in its menu bar, and that Tailscale is on here and on the Mac.")
+            // A refusal's next step is in its reason above.
+            if mac.refusal == nil {
+                Text("Check that the Mac is awake, with Blackhole in its menu bar, and that Tailscale is on here and on the Mac.")
+            }
         }
     }
 

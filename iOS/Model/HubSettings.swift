@@ -1,16 +1,16 @@
 import Foundation
 import Security
 
-/// Where the Mac is and how to prove it's you: the tailnet names and the pairing token. The build carries your
-/// Mac's values (Config/Local.xcconfig); a pairing link from the Mac's menu bar can replace them later.
+/// Where a Mac is and how to prove it's you: its tailnet names and its pairing token. The build carries the first
+/// Mac's (Config/Local.xcconfig), which `Fleet` puts in the list once; a pairing link carries another's.
 struct HubSettings: Equatable {
     var hosts: [String]
     var port: Int
     var token: String
     var macName: String
 
-    var isConfigured: Bool { !hosts.isEmpty && token.count >= 32 }
-
+    /// The Mac that seeds the list, once: the one a build from before the list saved (`hub.*`, its token in the
+    /// Keychain), else the one the build carries. `Fleet` then deletes the saved values (`forgetSaved`).
     static func load() -> HubSettings {
         let bundle = Bundle.main
         let defaults = UserDefaults.standard
@@ -35,12 +35,10 @@ struct HubSettings: Equatable {
                            macName: savedName ?? (builtName.contains("$(") ? "Mac" : builtName))
     }
 
-    func save() {
-        let defaults = UserDefaults.standard
-        defaults.set(hosts, forKey: "hub.hosts")
-        defaults.set(port, forKey: "hub.port")
-        defaults.set(macName, forKey: "hub.macName")
-        Keychain.write("hub.token", token)
+    /// Deletes what builds from before the list saved for their one Mac, so removing that Mac leaves no token behind.
+    static func forgetSaved() {
+        Keychain.delete("hub.token")
+        for key in ["hub.hosts", "hub.port", "hub.macName"] { UserDefaults.standard.removeObject(forKey: key) }
     }
 
     /// Reads blackhole://pair?hosts=a,b&port=7870&token=…&name=…
