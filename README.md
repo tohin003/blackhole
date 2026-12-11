@@ -4,7 +4,43 @@
 
 <h1 align="center">Blackhole</h1>
 
+<p align="center">Your Mac's screen, sound and keyboard on your iPhone, over Tailscale.</p>
+
+<p align="center">macOS 26 or later · iOS 26 or later · Apache-2.0 · built with Xcode and a free Apple ID</p>
+
 Blackhole is a small menu bar app that runs on each of your Macs, and one iPhone app that controls all of them. The phone shows a Mac's screen live, plays its sound, and sends your touch, mouse and keyboard input back. It can lock the Mac, put it to sleep or keep it awake with the lid closed. The phone and the Macs talk over [Tailscale](https://tailscale.com), so nothing is open to the internet. You build both apps yourself, signed with your own free Apple ID.
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/images/macs.png" width="30%" alt="The iPhone app's list of Macs, each with its name and whether it is online">
+  <img src="docs/images/screen.png" width="30%" alt="A Mac's screen on the iPhone, with the controls in the bar at the bottom">
+  <img src="docs/images/keys.png" width="30%" alt="The row of Mac keys above the iPhone keyboard, with the Mac's screen still visible above it">
+</p>
+<p align="center">
+  <img src="docs/images/landscape.png" width="62%" alt="The Mac's screen with the iPhone turned on its side, the controls in a column beside it">
+</p>
+
+The pictures are from the app's demo mode, which shows made-up Macs.
+
+## Contents
+
+- [What it does](#what-it-does)
+- [What you need](#what-you-need)
+- [Set up the first Mac and the iPhone](#set-up-the-first-mac-and-the-iphone)
+- [Add another Mac](#add-another-mac)
+- [Permissions](#permissions)
+- [Using it from the phone](#using-it-from-the-phone)
+- [How it works](#how-it-works)
+- [The 7-day signing window](#the-7-day-signing-window)
+- [Keeping a Mac awake with the lid closed](#keeping-a-mac-awake-with-the-lid-closed)
+- [Who can connect](#who-can-connect)
+- [Troubleshooting](#troubleshooting)
+- [Uninstalling](#uninstalling)
+- [Coming from Agent Hub](#coming-from-agent-hub)
+- [Developing](#developing)
+- [Limits](#limits)
+- [Credits and licence](#credits-and-licence)
 
 ## What it does
 
@@ -126,6 +162,44 @@ The Mac app asks for these. The menu bar panel lists any that are still missing,
 | Automation (asked the first time you restart or shut down from the phone) | macOS shows the prompt | Blackhole asks the login window to restart or shut the Mac down. |
 | Notifications (asked the first time a device is linked) | macOS shows the prompt | So the Mac can tell you "New device linked". |
 
+## Using it from the phone
+
+Open a Mac in the list to see its screen. The gestures are on the Mac's picture; the app's own list is More › How to Control.
+
+| Gesture | What it does on the Mac |
+|---|---|
+| Tap | Click. Two quick taps double-click. |
+| Touch and hold, or tap with two fingers | Right-click. |
+| Double-tap and drag | Drag with the Mac's mouse: a window, a file, a selection. |
+| Drag | Scroll, the page following your finger. Turn off Drag to Scroll in More to swipe between Spaces instead. |
+| Pinch | Zoom in on something small. Two fingers move the zoomed picture. |
+| Swipe sideways | The next or previous Space, with Drag to Scroll off. The Spaces bar always moves between them. |
+
+The controls, in the bar at the bottom (in a column beside the picture when the phone is on its side):
+
+| Control | What it does |
+|---|---|
+| Landscape (top right) | Turns the app on its side so the Mac's screen fills it. It becomes Portrait. |
+| Keys | Opens the iPhone keyboard with a row of Mac keys above it: esc, tab, ⌘ ⌥ ⌃ ⇧ and the arrows. Tap a modifier for the next key, or twice to hold it until you tap it again. Mac Keys swaps the keyboard for pages of F1–F20, Nav, Keypad, Media and Shortcuts; iPhone Keyboard swaps it back. Hide Keyboard puts the keys away. |
+| Lock | Blacks out the Mac's displays while you drive it from the phone. At the Mac, Touch ID or the password lifts it. |
+| Spaces | The arrows move between the Mac's Spaces, and the Space you are on is named under the Mac's name. With the phone on its side, dots show which one it is. With only one Space, the strip is a Mission Control button. |
+| Sound | Opens the Sound sheet: Play Mac Sound on iPhone, Lip-Sync (holds the picture back to match the sound, which AirPods delay), and The Mac's Speakers (mute, volume and brightness). Muting the Mac's speakers does not silence the phone. |
+| More | A menu: Drag to Scroll, How to Control, Display (with more than one display), Quality (Data saver, Balanced or Sharp), Smooth Motion, Mission Control, Refresh Spaces, Turn Off Live Screen or Turn On Live Screen, and Mac Controls. |
+
+Mac Controls opens the Mac's own sheet: Lock or Unlock, Display Off, a Clipboard menu (copy the Mac's clipboard to the phone, or send the phone's to the Mac), a Power menu (Wake Displays, Sleep, Restart, Shut Down), sound and brightness, Stay Awake with Lid Closed, Live Screen, and a Status list with battery, lid, load and versions. It also has Rename and Remove This Mac. The same sheet opens from More… on a Mac in the list of Macs.
+
+## How it works
+
+The Mac app listens on `127.0.0.1` and on the Mac's own Tailscale address, on port 7870 by default. It listens on the local network only if you turn that on. The phone opens WebSocket connections to it, and each starts with a `hello` that the Mac checks before anything else is read. Who gets in is decided in one place (see [Who can connect](#who-can-connect)).
+
+A control connection carries requests and replies as JSON text, and events the Mac pushes, such as a change of lock, power or lid. Taps, keys and scrolling go back over it.
+
+A second connection carries the picture, and a third the Mac's sound. The Mac captures the screen and sound with macOS's ScreenCaptureKit. The picture is HEVC video. If that cannot start, the Mac falls back to H.264, then to JPEG frames.
+
+Once the connections are up, the phone asks to move the picture and sound onto an encrypted UDP session, still inside Tailscale. The sound is Opus over UDP. If the UDP session gets no answer within a second, the phone keeps using the WebSocket for both, and the sound is AAC there.
+
+If the Mac's display goes away, for example when the lid closes, the Mac tells the phone the picture is paused and starts it again by itself when a display is back. The full wire protocol, with every request, event and error, is in [docs/protocol.md](docs/protocol.md).
+
 ## The 7-day signing window
 
 A free Apple ID signs an app for 7 days. After that the iPhone app stops opening until it is signed and installed again.
@@ -195,6 +269,7 @@ The Mac's log is `~/Library/Logs/Blackhole/hub.log`. The Logs button in the menu
 **No sound.** The Mac's sound needs the same Screen Recording permission. Also check the phone is not muted. Muting the Mac's own speakers does not silence the phone.
 
 **Clicks, typing or scrolling do nothing.** Accessibility is not allowed. Allow Blackhole in System Settings › Privacy & Security › Accessibility.
+
 **The iPhone app stopped opening after 7 days.** The signing ran out. Plug the iPhone in, unlock it, and run `scripts/renew.sh` on the first Mac, or choose Renew Now in its menu. Read why renewal did not happen in `~/Library/Logs/Blackhole/renew.log`. The usual causes: Xcode is signed out of your Apple ID (Xcode › Settings › Accounts), the iPhone was not reachable, or the Mac was asleep or logged out.
 
 **The renewal says "this iPhone already has three apps installed from your free Apple ID".** A free Apple ID may have only three of its apps on one iPhone, and the phone has three others already. Delete one of them on the iPhone (press and hold its icon, then Remove App), then choose Renew Now or run `scripts/renew.sh` again. Renewing Blackhole itself never counts as a new app. The script exits with status 73 and does not retry this on its own; the automatic check tries again at its next turn.
@@ -225,6 +300,42 @@ Delete the iPhone app on the phone like any other app.
 ## Coming from Agent Hub
 
 Blackhole and Agent Hub can run side by side: they use different ports. Once Blackhole works, remove the old one with its own `scripts/uninstall.sh`, run in Agent Hub's own checkout.
+
+## Developing
+
+| Folder | What it holds |
+|---|---|
+| `Mac/` | The menu bar app (the hub): the WebSocket server, screen capture, input, lock, sound, power and renewal state. |
+| `iOS/` | The iPhone app, in SwiftUI. |
+| `Shared/` | Code compiled into both apps: the protocol types, audio, video and the UDP transport. |
+| `Tests/` | Unit tests for the Mac side and the shared code (`HubCoreTests`). |
+| `UITests/` | The iPhone screen's gestures, played on a simulator. |
+| `scripts/` | The installer, renewal, lid-awake and uninstall scripts, and `scripts/dev/xcb.sh` for builds. |
+| `Tools/` | Small developer tools, such as the one that draws the icons. |
+| `Vendor/` | The built libopus (`Opus/Opus.xcframework`). Do not edit it by hand. |
+| `Config/` | `Base.xcconfig`, and `Local.xcconfig`, which the installer writes and git ignores. |
+| `docs/` | The protocol, the long version of "Add another Mac", and the logo. |
+
+The Xcode project is generated from `project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen). `Blackhole.xcodeproj` is not in git: change `project.yml`, not the project.
+
+Run the two checks from the repo. `scripts/dev/xcb.sh` runs one `xcodebuild` at a time, regenerates the project first, and passes the rest of its arguments on:
+
+```sh
+scripts/dev/xcb.sh -scheme BlackholeMac -derivedDataPath build/dd test
+scripts/dev/xcb.sh -scheme Blackhole -destination 'generic/platform=iOS Simulator' -derivedDataPath build/ios-sim CODE_SIGNING_ALLOWED=NO build
+```
+
+The first runs the Mac tests. The second builds the iPhone app for a simulator without signing. The UI tests need a simulator of your own: see the comment at the top of `UITests/ScreenGestureUITests.swift` and use the name of a simulator you have. [AGENTS.md](AGENTS.md) has the project's working rules.
+
+## Limits
+
+- It is a personal project that you build yourself. It is not on the App Store.
+- A free Apple ID signs the iPhone app for 7 days. The first Mac renews it for you, and it must be awake, signed in to Xcode and able to reach the phone to do so.
+- A free Apple ID allows three of its apps on one iPhone at a time.
+- It is for one person's own devices on one Tailscale account. A device of another account, a tagged device, a Mac or an Android phone without the pairing token is refused.
+- The Macs run macOS 26 or later and the phone iOS 26 or later.
+- Keeping a Mac awake with the lid closed needs one admin step on that Mac, and it pauses on battery at 10% or less.
+- The Mac app needs Screen Recording and Accessibility. Without them the picture is black and input does nothing.
 
 ## Credits and licence
 
