@@ -23,6 +23,7 @@ struct ScreenLayoutHarness: View {
     @State private var path: [Int] = [1]
     @State private var scrollMode = false
     @State private var zoomed = false
+    @State private var zoomChanges = 0
     /// The pager and the made-up Mac's Spaces: the one it's on, and the switches asked of it.
     @State private var follower = SpaceFollower()
     @State private var macSpace = 0
@@ -138,7 +139,7 @@ struct ScreenLayoutHarness: View {
                     .toolbar {
                         if !barsHidden { controls.toolbar }
                     }
-                    .toolbarVisibility(zoomed || landscape || keysUp ? .hidden : .automatic, for: .bottomBar)
+                    .screenBottomBar(landscape: landscape, keysUp: keysUp)
                     .onPreferenceChange(StageHidesBarsKey.self) { hidden in barsHidden = hidden }
                     .background(Color.black.ignoresSafeArea())
                     .background {
@@ -200,6 +201,7 @@ struct ScreenLayoutHarness: View {
         }
         // As the Screen tab does.
         .onChange(of: landscape) { zoomed = false }
+        .onChange(of: zoomed) { zoomChanges += 1 }
         .onChange(of: path) { _, path in
             if path.isEmpty { OrientationLock.shared.standUpright() }
         }
@@ -309,6 +311,7 @@ struct ScreenLayoutHarness: View {
                 Text("drags \(drags.starts) \(drags.moves) \(drags.ends) still \(drags.still) from \(dragFrom)")
                     .accessibilityIdentifier("dragStats")
                 Text(zoomed ? "zoomed" : "whole").accessibilityIdentifier("zoom")
+                Text("\(zoomChanges)").accessibilityIdentifier("zoomChanges")
                 Text("page \(follower.page.map(String.init) ?? "none")").accessibilityIdentifier("page")
                 Text("mac space \(macSpace + 1)").accessibilityIdentifier("macSpace")
                 Text(String(format: "safe %.0f %.0f %.0f %.0f", safeArea.top, safeArea.leading, safeArea.bottom, safeArea.trailing))

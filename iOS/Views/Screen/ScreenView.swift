@@ -195,7 +195,7 @@ private struct MacScreen: View {
             .toolbar {
                 if !barsHidden && online { controls.toolbar }
             }
-            .toolbarVisibility(zoomed || landscape || keysUp ? .hidden : .automatic, for: .bottomBar)
+            .screenBottomBar(landscape: landscape, keysUp: keysUp)
             .onPreferenceChange(StageHidesBarsKey.self) { hidden in barsHidden = hidden }
             .background(Color.black.ignoresSafeArea())
     }
@@ -618,8 +618,8 @@ struct PictureNotice: View {
 }
 
 /// The Spaces strip: previous and next, and a dot per Space with the current one filled. In the bottom bar upright
-/// (where the bar is the glass); down the margin on its side, each part on its own glass, where Mission Control is in
-/// More.
+/// (where the bar is the glass) previous and next alone, the Space named under the Mac's name; down the margin on its
+/// side, each part on its own glass, where Mission Control is in More.
 struct SpacesBar: View {
     var spaces: [SpaceInfo]
     var current: UInt64?
@@ -640,19 +640,15 @@ struct SpacesBar: View {
     var body: some View {
         if bar {
             if spaces.count > 1 {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 0) {
-                        stepButton(-1)
-                        dots
-                        stepButton(1)
-                    }
-                    HStack(spacing: 0) {
-                        stepButton(-1)
-                        stepButton(1)
-                    }
+                // No dots here: a strip whose width follows the room offered (the dots where they fit) came back from
+                // a hidden bar wider than the slot the bar kept for it, Next Space drawn over Sound and taking no tap.
+                HStack(spacing: 0) {
+                    stepButton(-1)
+                    stepButton(1)
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Spaces")
+                .accessibilityValue(position)
             } else {
                 Button("Mission Control", systemImage: "rectangle.3.group", action: onMissionControl)
             }
@@ -666,6 +662,7 @@ struct SpacesBar: View {
             onStep(direction)
         }
         .labelStyle(.iconOnly)
+        .accessibilityValue(position)
         .frame(minWidth: 44, minHeight: 44)
         .contentShape(.rect)
     }
@@ -696,7 +693,7 @@ struct SpacesBar: View {
     }
 
     private var dots: some View {
-        let stack = axis == .horizontal || bar ? AnyLayout(HStackLayout(spacing: 7)) : AnyLayout(VStackLayout(spacing: 7))
+        let stack = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 7)) : AnyLayout(VStackLayout(spacing: 7))
         return stack {
             ForEach(spaces) { space in
                 Group {
@@ -710,10 +707,11 @@ struct SpacesBar: View {
             }
             if switching { ProgressView().controlSize(.mini) }
         }
-        .padding(.horizontal, bar ? 4 : 0)
         .accessibilityElement()
-        .accessibilityLabel("Space \((spaces.firstIndex { $0.id == current } ?? 0) + 1) of \(spaces.count)")
+        .accessibilityLabel(position)
     }
+
+    private var position: String { "Space \((spaces.firstIndex { $0.id == current } ?? 0) + 1) of \(spaces.count)" }
 }
 
 /// The gestures, in one place: what each does on the Mac.

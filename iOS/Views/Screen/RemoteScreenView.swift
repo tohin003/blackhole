@@ -124,7 +124,7 @@ struct RemoteScreenView: View {
             .onAppear { onViewport?(nil) }
             // A page that comes live, or stops being live, starts whole again: the new Space shows all of the Mac's
             // display, and the tab hears the zoom is off (zoomed in when the Mac switched by itself, it would otherwise
-            // still think so, the pager held and the tab bar hidden). The page that came live then says what it shows,
+            // still think so). The page that came live then says what it shows,
             // the whole display, so the hub doesn't keep capturing the part the last one showed.
             .onChange(of: live) { _, isLive in
                 if scale != 1 || offset != .zero {

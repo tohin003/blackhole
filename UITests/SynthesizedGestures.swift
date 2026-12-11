@@ -76,6 +76,49 @@ enum SynthesizedGesture {
         if let error = outcome.error { throw error }
     }
 
+    /// Two fingers either side of `center`, across: down `spreads[0]` points from it, then apart or together to each
+    /// next spread in turn, `step` seconds each in 12 moves, then lifted; one gesture. XCUITest's own pinch goes one way
+    /// only, and starts a pinch out at the corners of the picture's room.
+    static func pinch(at center: CGPoint, spreads: [CGFloat], step: TimeInterval = 0.4, in test: XCTestCase) throws {
+        guard isAvailable, let pathClass = path, let recordClass = record, let sessionClass = session,
+              let first = spreads.first else {
+            throw XCTSkip("XCTest's event records aren't there")
+        }
+        let fingers = [-1.0, 1.0].map { side -> AnyObject in
+            let finger = make(pathClass, "initForTouchAtPoint:offset:") { (fn: InitPathFn, object, sel) in
+                fn(object, sel, CGPoint(x: center.x + side * first, y: center.y), 0)
+            }
+            var time = 0.0
+            for (from, to) in zip(spreads, spreads.dropFirst()) {
+                for tick in 1...12 {
+                    let spread = from + (to - from) * CGFloat(tick) / 12
+                    moveTo(finger, CGPoint(x: center.x + side * spread, y: center.y), time + step * Double(tick) / 12)
+                }
+                time += step
+            }
+            call(finger, "liftUpAtOffset:", time + 0.05)
+            return finger
+        }
+        let name = "pinch" as NSString
+        let event = make(recordClass, "initWithName:interfaceOrientation:") { (fn: InitRecordFn, object, sel) in fn(object, sel, name, 1) }
+        let add = NSSelectorFromString("addPointerEventPath:")
+        for finger in fingers { unsafeBitCast(event.method(for: add), to: AddPathFn.self)(event, add, finger) }
+
+        let sharedSelector = NSSelectorFromString("sharedSession")
+        let shared = unsafeBitCast((sessionClass as AnyObject).method(for: sharedSelector), to: SharedFn.self)(sessionClass, sharedSelector)
+        let done = test.expectation(description: "the pinch played")
+        final class Outcome: @unchecked Sendable { var error: NSError? }
+        let outcome = Outcome()
+        let completion: @convention(block) (Bool, NSError?) -> Void = { played, error in
+            outcome.error = played ? nil : (error ?? NSError(domain: "SynthesizedGesture", code: 1))
+            done.fulfill()
+        }
+        let synthesize = NSSelectorFromString("synthesizeEvent:completion:")
+        unsafeBitCast(shared.method(for: synthesize), to: SynthesizeFn.self)(shared, synthesize, event, completion)
+        test.wait(for: [done], timeout: step * Double(spreads.count) + 30)
+        if let error = outcome.error { throw error }
+    }
+
     private static func make<F>(_ cls: AnyClass, _ initializer: String, _ body: (F, AnyObject, Selector) -> AnyObject) -> AnyObject {
         let allocSelector = NSSelectorFromString("alloc")
         let allocated = unsafeBitCast((cls as AnyObject).method(for: allocSelector), to: AllocFn.self)(cls, allocSelector)

@@ -139,6 +139,14 @@ struct ScreenControls {
     }
 }
 
+extension View {
+    /// The bottom bar steps aside on its side (the controls stand beside the picture) and while the keys are up. Not for
+    /// a zoomed picture: hidden and shown with each pinch, the picture's room changed size under the fingers.
+    func screenBottomBar(landscape: Bool, keysUp: Bool) -> some View {
+        toolbarVisibility(landscape || keysUp ? .hidden : .automatic, for: .bottomBar)
+    }
+}
+
 /// The controls down a landscape margin: a 44-point glass circle each, icon only (VoiceOver and the large content
 /// viewer still have the names). A switch that's on shows filled, on Starlight glass. On a short screen they close
 /// up; in the short, wide room above a keyboard they stand three to a row; they scroll only if even that's too tall.

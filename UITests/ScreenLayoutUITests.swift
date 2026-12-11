@@ -566,6 +566,16 @@ final class ScreenLayoutUITests: XCTestCase {
         }
     }
 
+    /// Pinches out on the middle of the picture's room until the picture is whole, up to three times.
+    private func zoomOut(at center: CGPoint, _ when: String) throws {
+        for attempt in 1...3 {
+            try SynthesizedGesture.pinch(at: center, spreads: [150, 25], in: self)
+            if waitFor("zoom", "whole") { return }
+            print("pinch out \(attempt) \(when) left it zoomed: screen \(screen.frame), window \(window.frame)")
+            shot("zoombar-debug-pinch-out-\(attempt)")
+        }
+    }
+
     /// A swipe to the next Space, as a finger makes it. On this busy Mac a synthesized swipe sometimes never reaches the
     /// pager (the swipe tests' known flake), so a swipe that moved nothing, no page and no request, is made again, up to
     /// three times in all. A swipe the pager took but got wrong still fails the test.
@@ -622,8 +632,8 @@ final class ScreenLayoutUITests: XCTestCase {
         XCTAssertTrue(waitForShown("Space 3"), "Drag to Scroll: Space 3 is on screen: \(shown)")
         toggleDragToScroll()
 
-        // Zoomed in, on its side (upright the Spaces bar steps aside for a zoomed picture; on its side it stays in the
-        // column): the bar switches and the new Space starts whole; the page follows the Mac too.
+        // Zoomed in, on its side (upright, `testBottomBarStaysPutThroughZoom`): the bar switches and the new Space starts
+        // whole; the page follows the Mac too.
         turnLandscape()
         zoomIn("zoomed, before the bar")
         XCTAssertEqual(zoom, "zoomed")
@@ -639,6 +649,114 @@ final class ScreenLayoutUITests: XCTestCase {
         XCTAssertTrue(waitFor("zoom", "whole"), "the Space that came live starts whole, and the tab knows it")
         turnUpright()
         XCTAssertEqual(switchRequests, "switches 4")
+    }
+
+    /// The bottom bar's controls upright, by name.
+    private let barControls = ["Keys", "Lock", "Previous Space", "Next Space", "Sound", "More"]
+
+    /// Where each bottom bar control is, by name; one that isn't there is left out.
+    private func barFrames() -> [String: CGRect] {
+        var frames: [String: CGRect] = [:]
+        for name in barControls where control(name).exists { frames[name] = control(name).frame }
+        return frames
+    }
+
+    /// After `what`, each bottom bar control is there, in reach and where it was (`before`, within 2 points), and the
+    /// bar takes taps where it was: Next Space and Previous Space switch the Space (the picture under the bar gets none),
+    /// and Sound opens.
+    private func checkBottomBar(_ before: [String: CGRect], after what: String) {
+        Thread.sleep(forTimeInterval: 1)
+        shot("zoombar-\(what.replacingOccurrences(of: " ", with: "-"))")
+        var wrong: [String] = []
+        for name in barControls {
+            let element = control(name)
+            guard let was = before[name] else { continue }
+            guard element.exists, element.isHittable else {
+                wrong.append("\(name) is gone or out of reach (\(element.exists ? "\(element.frame)" : "none"))")
+                continue
+            }
+            let now = element.frame
+            if abs(now.minX - was.minX) > 2 || abs(now.minY - was.minY) > 2 || abs(now.maxX - was.maxX) > 2
+                || abs(now.maxY - was.maxY) > 2 {
+                wrong.append("\(name) moved from \(was) to \(now)")
+            }
+        }
+        XCTAssertEqual(wrong, [], "after \(what), every bottom bar control is in its place")
+
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        func tapWhere(_ name: String) {
+            guard let frame = before[name] else { return XCTFail("no \(name) to tap") }
+            origin.withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
+        }
+        let clicks = count
+        XCTAssertEqual(page, "page 1")
+        tapWhere("Next Space")
+        XCTAssertTrue(waitFor("macSpace", "mac space 2"), "after \(what), Next Space switches the Space: \(macSpace), \(page)")
+        tapWhere("Previous Space")
+        XCTAssertTrue(waitFor("macSpace", "mac space 1"), "after \(what), Previous Space switches back: \(macSpace), \(page)")
+        XCTAssertEqual(count, clicks, "after \(what), a tap on the bar is not a click on the picture")
+        tapWhere("Sound")
+        XCTAssertTrue(app.navigationBars["Sound"].waitForExistence(timeout: 10), "after \(what), Sound opens")
+        control("Done").tap()
+        XCTAssertTrue(app.navigationBars["Sound"].waitForNonExistence(timeout: 10))
+    }
+
+    /// Upright, the bottom bar keeps its place through any run of pinches, in and out, and while the picture is zoomed
+    /// in (the picture's room stays above it): every control there, in its place and taking a tap.
+    func testBottomBarStaysPutThroughZoom() throws {
+        launch()
+        let before = barFrames()
+        XCTAssertEqual(Set(before.keys), Set(barControls), "the bottom bar has every control: \(before)")
+        let whole = screen.frame
+        if let keys = before["Keys"] {
+            XCTAssertLessThanOrEqual(whole.maxY, keys.minY, "the picture's room is above the bar: \(whole), Keys \(keys)")
+        }
+        let middle = CGPoint(x: whole.midX, y: whole.midY)
+        shot("zoombar-before")
+
+        zoomIn("the bottom bar test")
+        try zoomOut(at: middle, "the bottom bar test")
+        XCTAssertEqual(zoom, "whole", "a pinch out makes the picture whole")
+        checkBottomBar(before, after: "one zoom in and out")
+
+        for _ in 1...3 {
+            zoomIn("a pinch of the three")
+            XCTAssertEqual(zoom, "zoomed", "the pinch in zoomed the picture")
+            try SynthesizedGesture.pinch(at: middle, spreads: [150, 25], step: 0.2, in: self)
+        }
+        try zoomOut(at: middle, "after three pinches in and out")
+        XCTAssertEqual(zoom, "whole", "the picture is whole after the pinches")
+        checkBottomBar(before, after: "three zooms in and out")
+
+        // In and back out inside one gesture: the zoom flips on and off under the fingers.
+        let changesBefore = Int(app.staticTexts["zoomChanges"].label) ?? -1
+        try SynthesizedGesture.pinch(at: middle, spreads: [40, 150, 40], in: self)
+        XCTAssertTrue(waitFor("zoom", "whole"), "in and back out leaves the picture whole: \(zoom)")
+        let changesAfter = Int(app.staticTexts["zoomChanges"].label) ?? -1
+        print("zoomChanges around the one-gesture pinch: \(changesBefore) -> \(changesAfter)")
+        XCTAssertGreaterThanOrEqual(changesAfter - changesBefore, 2, "the one gesture zoomed in and back out")
+        checkBottomBar(before, after: "in and out in one pinch")
+
+        zoomIn("the bottom bar test, staying zoomed")
+        XCTAssertEqual(zoom, "zoomed")
+        checkBottomBar(before, after: "zooming in")
+    }
+
+    /// The bar's other two ways to go and come back upright: the keys up and down, and a turn on its side and back.
+    func testBottomBarComesBackInPlaceAfterKeysAndATurn() {
+        launch()
+        let before = barFrames()
+        XCTAssertEqual(Set(before.keys), Set(barControls), "the bottom bar has every control: \(before)")
+
+        control("Keys").tap()
+        XCTAssertTrue(control("escape").waitForExistence(timeout: 10), "the keys come up")
+        control("Hide Keyboard").tap()
+        XCTAssertTrue(control("escape").waitForNonExistence(timeout: 10))
+        checkBottomBar(before, after: "the keys up and down")
+
+        turnLandscape()
+        turnUpright()
+        checkBottomBar(before, after: "a turn and back")
     }
 
     /// The same pace as the Screen tab was before A1's fix (its body rebuilding with every reading), for comparison: it
