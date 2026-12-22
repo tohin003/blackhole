@@ -19,12 +19,14 @@ enum MacKeysPage: String, CaseIterable, Identifiable {
 
 /// The strip on the iPhone's keyboard: esc, tab, the modifiers (tap: for the next key; tap twice: held until tapped
 /// again) and the arrows, which scroll sideways when they don't fit; the button that swaps the keyboard for the rest of
-/// the Mac keys and back; and the button that puts the keys away.
+/// the Mac keys and back; the text box; and the button that puts the keys away.
 struct MacKeysStrip: View {
     var keyboard: MacKeyboard
     var showingMacKeys: Bool
     var toggle: () -> Void
     var hide: () -> Void
+    /// Opens the text box; nil: none here (in the shortcut recorder).
+    var textBox: (() -> Void)?
 
     static let height = 60.0
 
@@ -40,6 +42,11 @@ struct MacKeysStrip: View {
             }
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            if let textBox {
+                Button("Text Box", systemImage: "square.and.pencil", action: textBox)
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+            }
             Button("Hide Keyboard", systemImage: "keyboard.chevron.compact.down", action: hide)
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
@@ -144,6 +151,7 @@ struct KeyCatcher: UIViewRepresentable {
     @Binding var showingMacKeys: Bool
     var pages: [MacKeysPage] = MacKeysPage.allCases
     var record: (() -> Void)?
+    var textBox: (() -> Void)?
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     func makeUIView(context: Context) -> KeyInputView {
@@ -165,7 +173,7 @@ struct KeyCatcher: UIViewRepresentable {
 
     private var strip: MacKeysStrip {
         MacKeysStrip(keyboard: keyboard, showingMacKeys: showingMacKeys, toggle: { showingMacKeys.toggle() },
-                     hide: { active = false })
+                     hide: { active = false }, textBox: textBox)
     }
 
     private var panel: MacKeysPanel {
@@ -323,7 +331,12 @@ struct HardwareKeys: UIViewRepresentable {
 class HardwareKeysView: UIView {
     var keyboard: MacKeyboard?
 
+    /// None, said outright: taking over from a text view whose keyboard was still going away, UIKit kept that keyboard for
+    /// this view and brought it back with the next turn or menu, which closed the menu.
+    private let noKeyboard = UIView()
+
     override var canBecomeFirstResponder: Bool { true }
+    override var inputView: UIView? { noKeyboard }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         var unhandled = Set<UIPress>()

@@ -21,6 +21,13 @@ final class Hub {
     /// The picture and sound over UDP, for phones that set it up.
     @ObservationIgnored let media = MediaTransport()
     @ObservationIgnored let curtain = PrivacyCurtain()
+    /// The text field a phone clicked in, in its text box.
+    @ObservationIgnored private(set) lazy var liveField = FieldFollower(fields: SystemFields(), input: .mac) { [weak self] phone, event in
+        // The main queue keeps the events and the answers to edits in their order.
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { self?.clients[phone]?.emit(Event.field, event) }
+        }
+    }
     /// The lid and the power source.
     @ObservationIgnored let power = MacPower()
     /// The newest stay-awake decision.
@@ -196,6 +203,7 @@ final class Hub {
             self.displaysMayBeBack()
         }
         power.start()
+        curtain.onAC = power.power.onAC
         // A capture that stopped on its own (the lid closed, the display slept) starts again once a display is back.
         let signs = [(NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification),
                      (NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidWakeNotification),
@@ -203,7 +211,6 @@ final class Hub {
         for (center, name) in signs {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.displaysMayBeBack() }
-        curtain.onAC = power.power.onAC
             }
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil,
@@ -240,6 +247,7 @@ final class Hub {
                 MainActor.assumeIsolated { self?.clients[phone]?.watchForSilence(holding) }
             }
         }
+        MacInput.mac.watchClicks { [liveField] phone, point in liveField.clicked(phone, at: point) }
 
         watchRenewal()
         refreshRenewal()
@@ -361,6 +369,11 @@ final class Hub {
                 self.input(frame, from: client, received: DispatchTime.now().uptimeNanoseconds)
                 return
             }
+            // Edits keep their place among the clicks and keys too.
+            if Method.fields.contains(frame.method), client.channel != .unknown {
+                self.field(frame, from: client)
+                return
+            }
             Task { await self.handle(frame, from: client) }
         }
         client.onClose = { [weak self] client in
@@ -368,6 +381,7 @@ final class Hub {
             self.screen.stopWatching(client: client)
             self.curtain.watched = self.screen.isWatched
             MacInput.mac.phoneLeft(client.id)
+            self.liveField.phoneLeft(client.id)
             self.audio.stopListening(client: client)
             self.media.end(client)
             self.clients[client.id] = nil

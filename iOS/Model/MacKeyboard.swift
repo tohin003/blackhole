@@ -270,28 +270,67 @@ final class MacKeyboard {
     }
 }
 
-/// Inputs sent one after another, each waiting for the one before, so a chord reaches the Mac in the order it was
-/// pressed.
+/// Inputs sent in the order pushed, several in flight: the connection keeps their order and the Mac takes them as they
+/// arrive, so no reply is waited for before the next goes (on a slow link each key would cost two round trips).
 @MainActor
 final class InputQueue {
+    /// Must put its input on the connection before it first suspends: that keeps the order.
     var deliver: (ScreenInputParams) async -> Void = { _ in }
+    /// The most in flight, so a dead link doesn't pile up thousands.
+    static let limit = 16
     /// Waiting their turn, oldest first.
     private(set) var pending: [ScreenInputParams] = []
-    private var draining = false
+    private var flying = 0
+    private var repeatFlying = false
+    private var pumping = false
 
     func push(_ input: ScreenInputParams) {
-        // A held key repeats faster than a slow link takes input: at most one repeat waits, and none outlives its key's
-        // lift, so the Mac stops when the finger does.
-        if input.isRepeat == true, pending.contains(where: { $0.isRepeat == true }) { return }
+        // A held key repeats faster than a slow link takes input: at most one repeat is waiting or in flight, and none
+        // waits past its key's lift, so the Mac stops when the finger does.
+        if input.isRepeat == true, repeatFlying || pending.contains(where: { $0.isRepeat == true }) { return }
         if input.action == .keyUp { pending.removeAll { $0.isRepeat == true && $0.keyCode == input.keyCode } }
-        pending.append(input)
-        guard !draining else { return }
-        draining = true
-        Task {
-            while !pending.isEmpty {
-                await deliver(pending.removeFirst())
+        if let joined = joined(input) {
+            pending[pending.count - 1] = joined
+        } else {
+            pending.append(input)
+        }
+        pump()
+    }
+
+    /// The connection changed: what was waiting was meant for the old one.
+    func drop() { pending = [] }
+
+    /// Returns once everything pushed is on the connection, so what is sent next arrives after it.
+    func sent() async {
+        while !pending.isEmpty {
+            guard (try? await Task.sleep(for: .milliseconds(20))) != nil else { return }
+        }
+    }
+
+    /// The last waiting input with `input`'s text on its end, when both are text and one `type` carries the two.
+    private func joined(_ input: ScreenInputParams) -> ScreenInputParams? {
+        guard input.action == .type, var last = pending.last, last.action == .type, last.displayId == input.displayId,
+              let first = last.text, let more = input.text,
+              first.unicodeScalars.count + more.unicodeScalars.count <= MacKeyboard.typeLimit else { return nil }
+        last.text = first + more
+        return last
+    }
+
+    private func pump() {
+        // A delivery that fails at once finishes inside this loop, which then takes the next one.
+        guard !pumping else { return }
+        pumping = true
+        defer { pumping = false }
+        while flying < Self.limit, !pending.isEmpty {
+            let input = pending.removeFirst()
+            flying += 1
+            if input.isRepeat == true { repeatFlying = true }
+            Task.immediate {
+                await deliver(input)
+                flying -= 1
+                if input.isRepeat == true { repeatFlying = false }
+                pump()
             }
-            draining = false
         }
     }
 }

@@ -31,6 +31,7 @@ final class ScreenLayoutUITests: XCTestCase {
             + (aspect.map { ["-screenLayoutAspect", "\($0)"] } ?? [])
             + (frameLimit.map { ["-screenLayoutFrameLimit", "\($0)"] } ?? [])
             + (video ? ["-screenLayoutVideo", "YES"] : []) + extra
+            + (ProcessInfo.processInfo.environment["SHOTS_DIR"] == nil ? [] : ["-harnessReadoutFaint", "YES"])
         app.launch()
         XCTAssertTrue(screen.waitForExistence(timeout: 30))
         XCTAssertTrue(waitForLayout(landscape: false), "the app starts upright")
@@ -309,7 +310,10 @@ final class ScreenLayoutUITests: XCTestCase {
             let labels = app.buttons.allElementsBoundByIndex.map(\.label)
             XCTFail("no More; buttons: \(labels)")
         }
+        let spilled = app.buttons["BottomOverflowBarButtonItem"].exists
         control("More").tap()
+        // At large text a narrow iPhone keeps More in the system's overflow menu: one level further down.
+        if spilled { app.collectionViews.buttons["More"].tap() }
     }
 
     /// A choice in More, tapped where it is.
@@ -351,6 +355,334 @@ final class ScreenLayoutUITests: XCTestCase {
         menuItem("Smooth Motion").tap()
         settle()
         XCTAssertEqual(smoothSetting, "smooth off", "and off again")
+    }
+
+    // MARK: The text box
+
+    private var editor: XCUIElement { app.textViews["textBoxEditor"] }
+    private var editorText: String { editor.value as? String ?? "" }
+    private var macField: String { app.staticTexts["macField"].label }
+
+    /// The top edge of the iPhone's keyboard: its keys and the bar that may ride on it.
+    private var keyboardTop: CGFloat { app.keyboards.firstMatch.frame.minY }
+
+    private func waitUntil(_ timeout: TimeInterval = 10, _ done: () -> Bool) -> Bool {
+        let deadline = Date.now.addingTimeInterval(timeout)
+        while Date.now < deadline {
+            if done() { return true }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return done()
+    }
+
+    /// A finger pulls the box's text down, over the keyboard.
+    private func pullDown() {
+        let text = editor.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+        text.press(forDuration: 0.02, thenDragTo: text.withOffset(CGVector(dx: 0, dy: 120)))
+    }
+
+    /// The box sits on the keyboard: nothing of it behind, and no gap.
+    private func checkOnKeyboard(_ when: String) {
+        // The keyboard's frame here is that of its keys: about 15 points further down than its glass, on the pictures.
+        let gap = keyboardTop - control("Close").frame.maxY
+        XCTAssertGreaterThanOrEqual(gap, 0, "\(when): the box is above the keyboard")
+        XCTAssertLessThanOrEqual(gap, 26, "\(when): and right on it")
+    }
+
+    /// Nothing typed in the text box reaches the Mac before Insert, the draft outlives the box, and Insert is one paste.
+    func testTextBoxSendsNothingUntilInsert() {
+        launch()
+        let before = count
+        fromMore("Text Box")
+        XCTAssertTrue(editor.waitForExistence(timeout: 10), "More opens the text box")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "with the keyboard up")
+        XCTAssertFalse(app.buttons["Insert"].isEnabled, "nothing to insert yet")
+        editor.typeText("say \"hi\" -- now")
+        XCTAssertEqual(editorText, "say \"hi\" -- now", "no smart quotes or dashes")
+        XCTAssertEqual(count, before, "typing in the box sends nothing")
+        app.buttons["Close"].tap()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10), "the keyboard goes with it")
+
+        control("Keys").tap()
+        XCTAssertTrue(control("escape").waitForExistence(timeout: 10))
+        control("Text Box").tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 10), "the key strip opens it too")
+        XCTAssertTrue(control("escape").waitForNonExistence(timeout: 10), "with the Mac's keys put away")
+        XCTAssertEqual(editorText, "say \"hi\" -- now", "the draft is still there")
+        settle()
+        checkOnKeyboard("opened from the key strip")
+        editor.typeText("!")
+        XCTAssertEqual(editorText, "say \"hi\" -- now!", "it has the keyboard")
+        XCTAssertEqual(count, before)
+        app.buttons["Insert"].tap()
+        settle()
+        XCTAssertEqual(count, before + 2, "the clipboard, then ⌘V")
+        XCTAssertEqual(last, "paste")
+        XCTAssertEqual(editorText, "", "cleared once the Mac took it")
+
+        app.buttons["Send Options"].tap()
+        let add = menuItem("Add Mac Clipboard Here")
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        add.tap()
+        settle()
+        XCTAssertEqual(editorText, "from the Mac")
+        pullDown()
+        XCTAssertTrue(waitUntil { !app.keyboards.firstMatch.exists }, "a swipe down on the text puts the keyboard away")
+        XCTAssertTrue(editor.exists, "and leaves the box")
+        control("Keys").tap()
+        XCTAssertTrue(control("escape").waitForExistence(timeout: 10))
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 10), "the keys put the box away")
+    }
+
+    /// One line high when empty, higher with four lines, no higher at twelve than at its limit, and as high as the room
+    /// when expanded, the cursor where it was. Always right on the keyboard; the bottom bar is where it was afterwards.
+    func testTextBoxGrowsWithItsText() {
+        launch()
+        let bar = barFrames(), whole = screen.frame
+        fromMore("Text Box")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        settle()
+        let one = editor.frame.height
+        XCTAssertEqual(one, 44, accuracy: 3, "one line")
+        XCTAssertGreaterThanOrEqual(editor.frame.width, 230, "room for the text")
+        XCTAssertGreaterThanOrEqual(control("Close").frame.minY, screen.frame.maxY, "the picture is above the box")
+        checkOnKeyboard("empty")
+        shot("box-empty-keyboard")
+
+        editor.typeText("Ship notes for Tuesday:\n1. Restart the box\n2. Send the log\n3. Go home")
+        settle()
+        let four = editor.frame.height
+        XCTAssertEqual(four, one + 3 * 22, accuracy: 4, "four lines")
+        XCTAssertFalse(app.buttons["Make Larger"].exists, "all of it shows")
+        checkOnKeyboard("four lines")
+        shot("box-four-lines-keyboard")
+
+        editor.typeText("\n5\n6\n7\n8\n9\n10")
+        settle()
+        let limit = editor.frame.height
+        XCTAssertGreaterThan(limit, four)
+        editor.typeText("\n11\n12 is the last of them")
+        settle()
+        XCTAssertEqual(editor.frame.height, limit, accuracy: 0.5, "no higher than its limit")
+        XCTAssertGreaterThanOrEqual(screen.frame.height, (keyboardTop - whole.minY) / 3 - 2, "a third of the room is the picture's")
+        checkOnKeyboard("twelve lines")
+        shot("box-long-keyboard")
+
+        app.buttons["Make Larger"].tap()
+        settle()
+        XCTAssertGreaterThan(editor.frame.height, limit + 80, "expanded")
+        XCTAssertGreaterThanOrEqual(editor.frame.minY, whole.minY - 1, "up to the top bar")
+        checkOnKeyboard("expanded")
+        editor.typeText("!")
+        shot("box-expanded")
+        app.buttons["Make Smaller"].tap()
+        settle()
+        XCTAssertEqual(editor.frame.height, limit, accuracy: 0.5, "and back")
+        editor.typeText("?")
+        XCTAssertTrue(editorText.hasSuffix("12 is the last of them!?"), "the cursor is where it was")
+
+        // The picture works beside it, with the keyboard and without.
+        let clicks = count
+        screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(waitUntil { count == clicks + 1 }, "a tap on the picture is a click on the Mac")
+        XCTAssertTrue(editor.exists && app.keyboards.firstMatch.exists, "and the box stays, with its keyboard")
+        zoomIn("with the box open")
+        XCTAssertEqual(zoom, "zoomed", "a pinch zooms the picture")
+        app.buttons["Close"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+        settle()
+        XCTAssertEqual(screen.frame.height, whole.height, accuracy: 1, "the picture has its room back")
+        for (name, was) in bar {
+            XCTAssertEqual(control(name).frame.midX, was.midX, accuracy: 2, "\(name) kept its place")
+            XCTAssertEqual(control(name).frame.midY, was.midY, accuracy: 2, "\(name) kept its place")
+        }
+    }
+
+    /// Opened on its side after a keyboard upright, the text box has room to write in, at most three lines, and is clear of
+    /// the keyboard and the screen's edges.
+    func testTextBoxOnItsSideAfterAKeyboardUpright() {
+        launch()
+        fromMore("Text Box")
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.typeText("one\ntwo\nthree\nfour\nfive")
+        app.buttons["Close"].tap()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 10))
+
+        turnLandscape()
+        fromMore("Text Box")
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        settle()
+        checkOnKeyboard("on its side")
+        XCTAssertGreaterThanOrEqual(editor.frame.height, 43, "there is room to write; \(editor.frame)")
+        XCTAssertLessThanOrEqual(editor.frame.height, 90, "at most three lines")
+        XCTAssertGreaterThan(screen.frame.height, 40, "the picture is still there")
+        editor.typeText("two")
+        XCTAssertTrue(editorText.contains("two"), "typing reaches it")
+        shot("box-landscape-keyboard")
+        app.buttons["Close"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+        fromMore("Text Box")
+        settle()
+        pullDown()
+        settle()
+        XCTAssertLessThan(control("Close").frame.maxY, window.frame.maxY - 15, "clear of the home indicator")
+    }
+
+    /// At the largest text size the box still shows a line and every button.
+    func testTextBoxAtTheLargestText() {
+        launch(extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        control("Keys").tap()
+        XCTAssertTrue(control("escape").waitForExistence(timeout: 10))
+        control("Text Box").tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        editor.typeText("Large words here")
+        settle()
+        shot("box-largest-text")
+        for name in ["Close", "Send Options", "Insert"] {
+            let button = app.buttons[name]
+            XCTAssertTrue(button.isHittable, "\(name) is in reach")
+            XCTAssertGreaterThanOrEqual(min(button.frame.width, button.frame.height), 43.9, "\(name): \(button.frame)")
+        }
+        checkOnKeyboard("at the largest text")
+    }
+
+    /// A long text opens, takes a letter in its middle and grows without a wait: the harness times the main thread.
+    func testTextBoxStaysQuickWithALongText() {
+        launch(extra: ["-screenLayoutDraftKB", "60"])
+        fromMore("Text Box")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        settle()
+        XCTAssertEqual(editor.frame.height, 44 + 5 * 22, accuracy: 5, "at its limit")
+        app.buttons["Time Typing"].tap()
+        let took = app.staticTexts["typingTimes"]
+        XCTAssertTrue(waitUntil(60) { took.label.hasPrefix("typing") }, took.label)
+        print("60 KB text box: \(took.label)")
+        let worst = took.label.split(separator: " ").compactMap { Double($0) }.max() ?? .infinity
+        XCTAssertLessThan(worst, 100, "milliseconds for a letter in the middle, layout included: \(took.label)")
+    }
+
+    /// Opens the made-up Mac's field: a tap on the picture, away from the readout.
+    private func tapField() {
+        screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).tap()
+    }
+
+    /// A tap that lands in a field on the Mac opens the box with its text and no keyboard; both sides' changes go across,
+    /// the cursor stays at its words, and Return comes after the last edit.
+    func testLiveFieldFollowsBothSides() {
+        launch(extra: ["-screenLayoutField", "Dear Sam"])
+        tapField()
+        XCTAssertTrue(editor.waitForExistence(timeout: 10), "the field opens in the box")
+        settle()
+        XCTAssertEqual(editorText, "Dear Sam")
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "without the keyboard")
+        XCTAssertTrue(app.staticTexts["Notes, live"].exists)
+        XCTAssertTrue(app.buttons["textBoxReturn"].exists && !app.buttons["Insert"].exists, "Return stands where Insert does")
+        XCTAssertGreaterThanOrEqual(control("Close").frame.minY, screen.frame.maxY, "the picture is above the box")
+        XCTAssertLessThanOrEqual(control("Close").frame.maxY, control("Keys").frame.minY, "the box is above the bottom bar")
+        shot("live-open")
+
+        app.buttons["Mac Types"].tap()
+        XCTAssertTrue(waitUntil { editorText == "M1 Dear Sam" }, "the Mac's change shows: \(editorText)")
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "a tap in the box brings the keyboard")
+        editor.typeText(", hello")
+        XCTAssertTrue(waitUntil { macField == "M1 Dear Sam, hello" }, "typing reaches the Mac: \(macField)")
+        settle()
+        checkOnKeyboard("live")
+        shot("live-keyboard")
+        app.buttons["Mac Types"].tap()
+        XCTAssertTrue(waitUntil { editorText == "M2 M1 Dear Sam, hello" })
+        editor.typeText(" there")
+        XCTAssertTrue(waitUntil { macField == "M2 M1 Dear Sam, hello there" }, "the cursor stayed at its words: \(macField)")
+        let line = editor.frame.height
+        app.buttons["Mac Adds Lines"].tap()
+        XCTAssertTrue(waitUntil { editor.frame.height > line + 50 }, "the Mac's lines make the box higher")
+        checkOnKeyboard("grown by the Mac")
+
+        editor.typeText(" now")
+        app.buttons["textBoxReturn"].tap()
+        XCTAssertTrue(waitUntil { last.hasPrefix("return after") }, last)
+        XCTAssertEqual(last, "return after M2 M1 Dear Sam, hello there now\none\ntwo\nthree", "after the last edit")
+        XCTAssertTrue(editor.exists)
+
+        app.buttons["Close"].tap()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 10))
+        fromMore("Text Box")
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertEqual(editorText, "", "the ordinary draft never saw it")
+    }
+
+    /// The box never comes up over the keys, nor over a draft; the return key of a field for one line is Return; a field
+    /// that goes closes an untouched box, and one with typing on its way or a person in it stays.
+    func testLiveFieldOpensAndClosesByItself() {
+        launch(extra: ["-screenLayoutField", "find me", "-screenLayoutFieldOneLine", "YES"])
+        control("Keys").tap()
+        XCTAssertTrue(control("escape").waitForExistence(timeout: 10))
+        settle()
+        tapField()
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertTrue(last.hasPrefix("click"), "the click went to the Mac: \(last)")
+        XCTAssertFalse(editor.exists, "no box over the keys")
+        control("Hide Keyboard").tap()
+        XCTAssertTrue(control("escape").waitForNonExistence(timeout: 10))
+
+        fromMore("Text Box")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        editor.typeText("my draft")
+        tapField()
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertEqual(editorText, "my draft", "a draft being written stays")
+        app.buttons["Close"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+        settle()
+
+        tapField()
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        settle()
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        editor.typeText("!\n")
+        XCTAssertTrue(waitUntil { last == "return after find me!" }, "the return key is the Mac's Return: \(last)")
+        app.buttons["Field Goes"].tap()
+        XCTAssertTrue(app.staticTexts["The field on the Mac is gone. Your text is kept here."].waitForExistence(timeout: 10))
+        settle()
+        shot("live-gone")
+        XCTAssertTrue(app.buttons["Insert"].isEnabled, "Insert is back")
+        XCTAssertEqual(editorText, "find me!")
+        app.terminate()
+
+        launch(extra: ["-screenLayoutField", "find me", "-screenLayoutSwitchesOn", "YES"])
+        tapField()
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        settle()
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        let middle = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        middle.press(forDuration: 0.02, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: -70)))
+        XCTAssertTrue(waitUntil { last.hasPrefix("scroll") }, "the picture scrolls beside the box: \(last)")
+        zoomIn("with a live box and no keyboard")
+        XCTAssertEqual(zoom, "zoomed")
+        XCTAssertTrue(editor.exists)
+        app.buttons["Field Goes"].tap()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 10), "an untouched box goes with its field")
+        app.terminate()
+
+        // Typing that can't arrive, with the keyboard put away: it is kept all the same.
+        launch(extra: ["-screenLayoutField", "find me"])
+        tapField()
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        settle()
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        app.buttons["Link Drops"].tap()
+        editor.typeText(" offline")
+        pullDown()
+        XCTAssertTrue(waitUntil { !app.keyboards.firstMatch.exists })
+        app.buttons["Field Goes"].tap()
+        settle()
+        XCTAssertEqual(editorText, "find me offline", "what the Mac never got is kept")
+        XCTAssertTrue(app.buttons["Insert"].isEnabled)
     }
 
     /// Screenshots of Screen Options with Smooth Motion: upright and on its side, dark and light, and at the largest
@@ -699,6 +1031,52 @@ final class ScreenLayoutUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Sound"].waitForExistence(timeout: 10), "after \(what), Sound opens")
         control("Done").tap()
         XCTAssertTrue(app.navigationBars["Sound"].waitForNonExistence(timeout: 10))
+    }
+
+    /// Upright, every control is in the bottom bar itself, none in the system's overflow: with several Spaces or one,
+    /// with no lock and under a long Space name. Each Space arrow takes taps to its edges. At the largest text size an
+    /// iPhone narrower than 420 points has no room for Sound and More beside two arrows, and the system keeps both in its
+    /// overflow menu, from where they still open.
+    func testBottomBarShowsEveryControl() {
+        let cases: [(String, [String], [String])] = [
+            ("spaces", [], barControls),
+            ("one-space", ["-screenLayoutSpaces", "d"], ["Keys", "Lock", "Mission Control", "Sound", "More"]),
+            ("no-lock", ["-screenLayoutNoLock", "YES"], barControls.filter { $0 != "Lock" }),
+            ("long-name", ["-screenLayoutTitle", "A full-screen window with a very long title indeed"], barControls),
+            ("largest-text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"],
+             barControls),
+        ]
+        for (name, extra, expected) in cases {
+            launch(extra: extra)
+            shot("bar-\(name)")
+            let overflow = app.buttons["BottomOverflowBarButtonItem"]
+            let spills = name == "largest-text" && app.windows.firstMatch.frame.width < 420
+            XCTAssertEqual(overflow.exists, spills, "\(name): only large text on a narrow iPhone needs the overflow")
+            for wanted in expected where !(spills && ["Sound", "More"].contains(wanted)) {
+                XCTAssertTrue(visible(control(wanted)), "\(name): \(wanted) is in the bar")
+            }
+            if expected.contains("Next Space") {
+                let next = control("Next Space").frame, previous = control("Previous Space").frame
+                // Frames come back as 43.99999999999997.
+                XCTAssertGreaterThanOrEqual(min(next.width, next.height, previous.width, previous.height), 43.99,
+                                            "\(name): the arrows are 44-point targets; \(previous) \(next)")
+                let origin = app.coordinate(withNormalizedOffset: .zero)
+                origin.withOffset(CGVector(dx: next.maxX - 2, dy: next.midY)).tap()
+                XCTAssertTrue(waitFor("macSpace", "mac space 2"), "\(name): Next Space's outer edge takes a tap")
+                origin.withOffset(CGVector(dx: previous.minX + 2, dy: previous.midY)).tap()
+                XCTAssertTrue(waitFor("macSpace", "mac space 1"), "\(name): Previous Space's outer edge takes a tap")
+            }
+            if spills {
+                openScreenOptions()
+                XCTAssertTrue(menuItem("Refresh Spaces").waitForExistence(timeout: 5), "\(name): More opens")
+                app.terminate()
+                launch(extra: extra)
+                overflow.tap()
+                control("Sound").tap()
+                XCTAssertTrue(app.navigationBars["Sound"].waitForExistence(timeout: 10), "\(name): Sound opens")
+            }
+            app.terminate()
+        }
     }
 
     /// Upright, the bottom bar keeps its place through any run of pinches, in and out, and while the picture is zoomed

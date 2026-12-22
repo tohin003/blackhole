@@ -2,7 +2,8 @@ import Foundation
 import Observation
 
 /// The control connection to the Mac hub: requests with replies, and events the hub pushes. It tries each of the
-/// Mac's addresses (MagicDNS name, then the tailnet IP) and remembers which one answered.
+/// Mac's addresses (MagicDNS name, then the tailnet IP) and remembers which one answered. A connection that goes
+/// silent is dropped (`ControlWatch`).
 @Observable
 final class HubClient {
     enum State: Equatable {
@@ -22,6 +23,9 @@ final class HubClient {
     @ObservationIgnored private var pending: [Int: CheckedContinuation<JSONValue, Error>] = [:]
     @ObservationIgnored private var nextId = 1
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var watch = ControlWatch(at: .now)
+    /// Requests waiting for an answer that may be large.
+    @ObservationIgnored private var largeReplies: Set<Int> = []
 
     var isConnected: Bool {
         if case .connected = state { true } else { false }
@@ -43,7 +47,7 @@ final class HubClient {
             do {
                 let hello = try await open(host: host, settings: settings, device: device, attempt: attempt)
                 state = .connected(host: host)
-                Task { await measureLatency(attempt: attempt) }
+                Task { await keepWatch(attempt: attempt) }
                 return hello
             } catch {
                 lastError = error
@@ -66,6 +70,7 @@ final class HubClient {
         let task = session.webSocketTask(with: urlRequest)
         task.maximumMessageSize = 48 * 1024 * 1024
         self.task = task
+        watch = ControlWatch(at: .now)
         task.resume()
         Task { await receiveLoop(task, attempt: attempt) }
         let hello: HelloResult = try await request(Method.hello,
@@ -80,7 +85,7 @@ final class HubClient {
         generation += 1
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
-        failAll(WireError.failed("Disconnected."))
+        failAll(WireError.unanswered("Disconnected."))
         if state != .idle { state = .idle }
     }
 
@@ -91,7 +96,7 @@ final class HubClient {
         do {
             return try value.decode(R.self)
         } catch {
-            throw WireError.failed("The Mac's reply to \(method) wasn't understood: \(error.localizedDescription)")
+            throw WireError.unanswered("The Mac's reply to \(method) wasn't understood: \(error.localizedDescription)")
         }
     }
 
@@ -105,20 +110,26 @@ final class HubClient {
         nextId += 1
         let frame = ClientFrame(id: id, method: method, params: params)
         let data = try WireCoding.encoder.encode(frame)
+        // The Mac's clipboard can be large, and nothing shows of a message until all of it is here.
+        let reply = method == Method.macClipboardGet ? ControlWatch.largeReply : 0
+        let limit = ControlWatch.limit(timeout, bytes: data.count + reply)
         return try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
+            if reply > 0 { largeReplies.insert(id) }
+            watch.sending(data.count)
             task.send(.string(String(decoding: data, as: UTF8.self))) { [weak self] error in
                 guard let error else { return }
                 Task { @MainActor in self?.resolve(id, .failure(error)) }
             }
             Task { [weak self] in
-                try? await Task.sleep(for: timeout)
-                self?.resolve(id, .failure(WireError.failed("The Mac didn't answer in time.")))
+                try? await Task.sleep(for: limit)
+                self?.resolve(id, .failure(WireError.unanswered("The Mac didn't answer in time.")))
             }
         }
     }
 
     private func resolve(_ id: Int, _ result: Result<JSONValue, Error>) {
+        largeReplies.remove(id)
         guard let continuation = pending.removeValue(forKey: id) else { return }
         continuation.resume(with: result)
     }
@@ -126,6 +137,7 @@ final class HubClient {
     private func failAll(_ error: Error) {
         let waiting = pending
         pending.removeAll()
+        largeReplies.removeAll()
         for continuation in waiting.values { continuation.resume(throwing: error) }
     }
 
@@ -135,6 +147,7 @@ final class HubClient {
         while attempt == generation {
             do {
                 let message = try await task.receive()
+                if attempt == generation { watch.received(at: .now) }
                 let data: Data
                 switch message {
                 case .string(let text): data = Data(text.utf8)
@@ -153,24 +166,52 @@ final class HubClient {
                 }
             } catch {
                 guard attempt == generation else { return }
-                failAll(error)
-                if case .connected = state {
-                    state = .failed(Self.describe(error))
-                    onDisconnect?()
-                }
+                lost(error)
                 return
             }
         }
     }
 
-    private func measureLatency(attempt: Int) async {
-        while attempt == generation, isConnected, let task {
-            let start = ContinuousClock.now
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                task.sendPing { _ in continuation.resume() }
+    /// The open connection failed or went silent: every request on it fails, and nothing is sent again.
+    private func lost(_ error: Error) {
+        failAll(error)
+        if case .connected = state {
+            state = .failed(Self.describe(error))
+            onDisconnect?()
+        }
+    }
+
+    /// Pings while connected, for the latency and as a sign of life, and drops a connection gone silent.
+    private func keepWatch(attempt: Int) async {
+        ping(attempt: attempt)
+        while attempt == generation, isConnected {
+            try? await Task.sleep(for: ControlWatch.tick)
+            guard attempt == generation, isConnected else { return }
+            switch watch.check(at: .now, expecting: largeReplies.isEmpty ? 0 : ControlWatch.largeReply) {
+            case .wait:
+                break
+            case .ping:
+                ping(attempt: attempt)
+            case .dead:
+                // Past this connection, so its receiving loop and pongs are ignored.
+                generation += 1
+                task?.cancel(with: .goingAway, reason: nil)
+                task = nil
+                lost(WireError.unanswered("The Mac stopped answering."))
             }
-            if attempt == generation { latency = ContinuousClock.now - start }
-            try? await Task.sleep(for: .seconds(15))
+        }
+    }
+
+    private func ping(attempt: Int) {
+        let start = ContinuousClock.now, mark = watch.sent
+        task?.sendPing { [weak self] error in
+            guard error == nil else { return }
+            Task { @MainActor in
+                guard let self, attempt == self.generation else { return }
+                let now = ContinuousClock.now
+                self.watch.pong(after: mark, at: now)
+                self.latency = now - start
+            }
         }
     }
 
@@ -191,5 +232,66 @@ final class HubClient {
             }
         }
         return error.localizedDescription
+    }
+}
+
+nonisolated extension WireError {
+    /// Made here, never sent by a Mac: the request went out and no answer came that can be read, so it may have been
+    /// carried out.
+    static func unanswered(_ message: String) -> WireError { WireError(code: "unanswered", message: message) }
+
+    /// The Mac said no, or the request never went out: nothing was done. Any other error leaves that open.
+    static func isRefusal(_ error: Error) -> Bool { (error as? WireError).map { $0.code != unanswered("").code } ?? false }
+}
+
+/// Whether a control connection is still alive, decided from the instants and byte counts handed to it. A path can die
+/// with no error: then only the silence shows it.
+nonisolated struct ControlWatch {
+    typealias Instant = ContinuousClock.Instant
+    enum Verdict: Equatable { case wait, ping, dead }
+
+    static let tick: Duration = .seconds(1)
+    static let pingEvery: Duration = .seconds(5)
+    static let silence: Duration = .seconds(12)
+    /// What an answer that may be large is allowed for.
+    static let largeReply = 1 << 20
+
+    /// How long `bytes` take on the slowest link allowed for, 25 KB/s.
+    static func transferTime(_ bytes: Int) -> Duration { .seconds(Double(bytes) / 25_000) }
+    /// A request's time limit: `timeout`, plus what its size needs.
+    static func limit(_ timeout: Duration, bytes: Int) -> Duration { timeout + transferTime(bytes) }
+
+    /// Bytes sent, and how many of them a pong has shown to have arrived.
+    private(set) var sent = 0
+    private var arrived = 0
+    private var heard, checked, pinged: Instant
+
+    init(at now: Instant) {
+        (heard, checked, pinged) = (now, now, now)
+    }
+
+    mutating func sending(_ bytes: Int) { sent += bytes }
+    /// Anything from the Mac is life.
+    mutating func received(at now: Instant) { heard = now }
+
+    /// The pong to a ping sent after `mark` bytes: they are all there, being ahead of it.
+    mutating func pong(after mark: Int, at now: Instant) {
+        arrived = max(arrived, mark)
+        heard = now
+    }
+
+    /// Called every `tick`. `expecting`: the size of an answer still on its way.
+    mutating func check(at now: Instant, expecting: Int = 0) -> Verdict {
+        // A call this late means the app was suspended: that time isn't silence, so a fresh ping and a fresh wait.
+        let resumed = now - checked > .seconds(3)
+        checked = now
+        if resumed {
+            heard = now
+        } else if now - heard > Self.silence + Self.transferTime(sent - arrived + expecting) {
+            return .dead
+        }
+        guard resumed || now - pinged >= Self.pingEvery else { return .wait }
+        pinged = now
+        return .ping
     }
 }

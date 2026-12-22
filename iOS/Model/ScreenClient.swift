@@ -34,8 +34,8 @@ final class ScreenClient {
         var video: (maxPixels: Int, fps: Int, bitrate: Int) {
             switch self {
             case .low: (1280, 30, 2_000_000)
-            case .balanced: (1920, 120, 6_000_000)
-            case .sharp: (2560, 45, 10_000_000)
+            case .balanced: (1920, 120, 12_000_000)
+            case .sharp: (2560, 60, 20_000_000)
             }
         }
 
@@ -67,7 +67,11 @@ final class ScreenClient {
         var serial: Int
         var displays: [DisplayInfo]
     }
-    var quality: Quality = .balanced
+    /// Kept across launches, for every Mac.
+    var quality = UserDefaults.standard.string(forKey: ScreenClient.qualityKey).flatMap(Quality.init) ?? .balanced {
+        didSet { UserDefaults.standard.set(quality.rawValue, forKey: Self.qualityKey) }
+    }
+    private static let qualityKey = "screen.quality"
 
     /// Whether any display has a picture yet, video or JPEG.
     var hasPicture: Bool { !frames.isEmpty || feeds.values.contains { $0.size != nil } }
@@ -97,8 +101,10 @@ final class ScreenClient {
     @ObservationIgnored private var udp: UDPMediaClient?
     @ObservationIgnored private var networkObserver: UUID?
     @ObservationIgnored private var udpRetry: Task<Void, Never>?
-    /// How long to wait before asking for UDP again after it failed; doubles up to 5 minutes.
-    @ObservationIgnored private var udpBackoff = Duration.seconds(15)
+    /// How long to wait before asking for UDP again after it failed. Only a session that held for a minute starts the
+    /// waits over: on a link where UDP comes up and drops again and again, they go on doubling.
+    @ObservationIgnored private var udpReturn = UDPReturn(firstWait: ScreenClient.firstUDPRetry)
+    static let firstUDPRetry = Duration.seconds(2)
     @ObservationIgnored private var keepingAwake: Task<Void, Never>?
     /// `mac.clock` exchanges, for the picture's delay when it comes over the WebSocket.
     @ObservationIgnored private var clockSync: Task<Void, Never>?
@@ -172,7 +178,7 @@ final class ScreenClient {
             streaming = true
             keepingAwake = Task { await ScreenReceiver.keepAwake(feedback, meter: meter, inbox: inbox, wake: wake) }
             clockSync = Task { await syncClock(attempt: attempt) }
-            udpBackoff = .seconds(15)
+            udpReturn = UDPReturn(firstWait: Self.firstUDPRetry)
             Task { await startTransport(attempt: attempt) }
         } catch {
             // Told "stopped" and then cut off before the start's reply: still waiting for Start Again, not a failed start.
@@ -373,8 +379,8 @@ final class ScreenClient {
 
     // MARK: UDP
 
-    /// Asks the hub for a UDP session and says hello on it; stays on the WebSocket if the hub doesn't know the request
-    /// (it's older), has no UDP, or its socket doesn't answer within a second.
+    /// Asks the hub for a UDP session and says hello on it. Stays on the WebSocket if the hub doesn't know the request
+    /// (it's older); tries again later if the request fails or its socket doesn't answer within a second.
     private func startTransport(attempt: Int) async {
         guard attempt == generation, udp == nil, let inputs, let feedback else { return }
         let network = PhoneNetworkMonitor.shared.current
@@ -383,6 +389,9 @@ final class ScreenClient {
             result = try await request(Method.screenTransport, ScreenTransportParams(network: network, audio: false),
                                        quiet: true)
         } catch {
+            // A connection that ended fails its requests too, and nothing can be asked on it again.
+            guard attempt == generation, streaming, (error as? WireError)?.code != "bad_request" else { return }
+            retryTransport(attempt: attempt)
             return
         }
         guard attempt == generation, let keys = result.keys, let port = UInt16(exactly: result.port) else { return }
@@ -407,7 +416,7 @@ final class ScreenClient {
         feedback.use(client)
         inputs.yield(.transportStarted(client))
         networkObserver = PhoneNetworkMonitor.shared.observe { network in client.networkChanged(to: network) }
-        udpBackoff = .seconds(15)
+        udpReturn.up(at: .now)
     }
 
     /// The session went quiet or its socket failed: back to the WebSocket (the hub hears it), and try again later.
@@ -429,8 +438,7 @@ final class ScreenClient {
     }
 
     private func retryTransport(attempt: Int) {
-        let wait = udpBackoff
-        udpBackoff = min(udpBackoff * 2, .seconds(300))
+        let wait = udpReturn.failed(at: .now)
         udpRetry?.cancel()
         udpRetry = Task { [weak self] in
             try? await Task.sleep(for: wait)

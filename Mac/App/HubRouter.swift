@@ -52,6 +52,38 @@ extension Hub {
         }
     }
 
+    /// The live field's requests (`FieldFollower`), as they arrive, on a control connection.
+    func field(_ frame: ClientFrame, from client: ClientConnection) {
+        do {
+            guard client.channel == .control else {
+                throw WireError.badRequest("Ask for \(frame.method) on a control connection.")
+            }
+            switch frame.method {
+            case Method.fieldFollow:
+                let ask = try params(frame, FieldFollowParams.self)
+                liveField.follow(client.id, ask.enabled, field: ask.field)
+                client.respond(frame.id, OKResult())
+            case Method.fieldClose:
+                liveField.close(try params(frame, FieldCloseParams.self).id, by: client.id)
+                client.respond(frame.id, OKResult())
+            default:
+                let ask = try params(frame, FieldEditParams.self), id = frame.id
+                liveField.edit(ask, by: client.id) { [weak client] result in
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            switch result {
+                            case .success(let done): client?.respond(id, done)
+                            case .failure(let error): client?.fail(id, error)
+                            }
+                        }
+                    }
+                }
+            }
+        } catch {
+            client.fail(frame.id, error)
+        }
+    }
+
     private func route(_ frame: ClientFrame, client: ClientConnection) async throws {
         let id = frame.id
         switch frame.method {

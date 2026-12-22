@@ -42,6 +42,9 @@ private struct MacScreen: View {
     /// The Mac keys in the iPhone keyboard's place.
     @State private var showingMacKeys = false
     @State private var showingRecorder = false
+    @State private var showingTextBox = false
+    /// The text box has the iPhone's keyboard.
+    @State private var typingInBox = false
     /// The hub answered a key press with "bad request": it's from before the full keyboard.
     @State private var keysUnsupported = false
     /// Drag to Scroll: a drag scrolls the Mac. On from the start; turned off, it stays off.
@@ -168,6 +171,7 @@ private struct MacScreen: View {
             }
             .onDisappear {
                 keyboard.releaseAll()
+                mac.liveField.leave()
                 screen.stop()
                 sound.stop()
                 keysUp = false
@@ -186,7 +190,11 @@ private struct MacScreen: View {
 
     /// The screen in its bars.
     private var chrome: some View {
-        content
+        TextBoxDock(draft: mac.textBox, live: mac.liveField, showingDraft: $showingTextBox, typing: $typingInBox,
+                    landscape: landscape, keysUp: keysUp, perform: perform, macClipboard: {
+                        let clip: ClipboardText = try await mac.request(Method.macClipboardGet, Empty())
+                        return clip.text
+                    }) { content }
             .navigationTitle(mac.name)
             .navigationSubtitle(spaceTitle)
             .navigationBarTitleDisplayMode(.inline)
@@ -213,20 +221,31 @@ private struct MacScreen: View {
             }
             .animation(.snappy, value: soundNotice.showing)
             .background {
-                // Away while the recorder has the keyboard, and back after it.
+                // Away while the recorder has the keyboard.
                 KeyCatcher(keyboard: keyboard, active: Binding(get: { keysUp && !showingRecorder },
                                                                 set: { if !$0 && !showingRecorder { keysUp = false } }),
-                           showingMacKeys: $showingMacKeys, record: { showingRecorder = true })
-                HardwareKeys(keyboard: keyboard, active: online && !keysUp)
+                           showingMacKeys: $showingMacKeys, record: { showingRecorder = true }, textBox: openTextBox)
+                HardwareKeys(keyboard: keyboard, active: online && !keysUp && !typingInBox)
             }
             .onChange(of: display?.id, initial: true) { _, id in keyboard.displayId = id ?? 0 }
+            // The Mac tells of the text fields this phone taps, while its screen is on show.
+            .onChange(of: sharing ? mac.onlineConnection : nil, initial: true) { _, connection in
+                if connection != nil { mac.liveField.follow() } else if online { mac.liveField.leave() }
+            }
             .onAppear {
+                mac.liveField.mayOpen = {
+                    !keysUp && !showingRecorder && !showingSound && !showingGestures && !askToTurnOn
+                        && (!showingTextBox || mac.textBox.isIdle)
+                }
                 keyQueue.deliver = { input in await send(input) }
                 keyboard.send = { [keyQueue] input in keyQueue.push(input) }
             }
             // Keys never stay down on the Mac: put away, the screen left or the app in the background lets them all go.
             .onChange(of: keysUp) { _, up in
-                if !up {
+                if up {
+                    showingTextBox = false
+                    mac.liveField.close()
+                } else {
                     keyboard.releaseAll()
                     showingMacKeys = false
                 }
@@ -234,6 +253,7 @@ private struct MacScreen: View {
             // Keyed to the connection, not to online: a drop and a reconnect within one update still let the keys go
             // here, as the Mac has, and put the locked ones down again.
             .onChange(of: mac.onlineConnection) { _, connection in
+                keyQueue.drop()
                 keyboard.forget()
                 if connection != nil { keyboard.reconnected() }
             }
@@ -396,6 +416,7 @@ private struct MacScreen: View {
                        showSound: { showingSound = true },
                        showMac: showMore,
                        showGestures: { showingGestures = true },
+                       showTextBox: openTextBox,
                        missionControl: { whenSharing { missionControl() } },
                        refreshSpaces: { whenSharing { Task { await loadDisplays() } } })
     }
@@ -408,6 +429,38 @@ private struct MacScreen: View {
             OrientationLock.shared.standUpright()
         } else {
             OrientationLock.shared.allowLandscape()
+        }
+    }
+
+    /// The keys are put away and everything held is let go first: what's typed in the box stays on the phone.
+    private func openTextBox() {
+        whenSharing {
+            keyboard.releaseAll()
+            keysUp = false
+            mac.liveField.close()
+            showingTextBox = true
+            // From now on, so no hardware keyboard's catcher takes it back in between.
+            typingInBox = true
+            mac.textBox.askForKeyboard()
+        }
+    }
+
+    /// One step of the text box's send.
+    private func perform(_ step: TextBox.Step) async throws {
+        // Every key this phone holds comes up first: a latched ⌘ or ⇧ would make the paste another shortcut.
+        keyboard.releaseAll()
+        await keyQueue.sent()
+        let displayId = keyboard.displayId
+        switch step {
+        case .clipboard(let text):
+            try await mac.send(Method.macClipboardSet, ClipboardText(text: text))
+        case .paste:
+            try await mac.send(Method.screenInput,
+                               ScreenInputParams(displayId: displayId, action: .key, key: "v", modifiers: ["cmd"]))
+        case .pressReturn:
+            try await mac.send(Method.screenInput, ScreenInputParams(displayId: displayId, action: .key, key: "return"))
+        case .type(let text):
+            try await mac.send(Method.screenInput, ScreenInputParams(displayId: displayId, action: .type, text: text))
         }
     }
 
@@ -514,6 +567,7 @@ private struct MacScreen: View {
     private func send(_ input: ScreenInputParams) async {
         // Aimed at a picture that just stopped moving, before the notice could say so: dropped, and the notice shows.
         if Self.aimedActions.contains(input.action), screen.picture == .live, screen.checkPicture() != .live { return }
+        if input.action == .click { await mac.liveField.willClick() }
         let liveDrag = [.dragStart, .dragMove, .dragEnd].contains(input.action)
         if liveDrag, oneShotDrags {
             await sendAsOneDrag(input)
@@ -646,6 +700,9 @@ struct SpacesBar: View {
                     stepButton(-1)
                     stepButton(1)
                 }
+                // The bar pads a custom item 5 points a side. With that, two 44-point arrows left Sound no room on a
+                // 402-point iPhone, and the system moved it into an overflow menu.
+                .padding(.horizontal, -5)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Spaces")
                 .accessibilityValue(position)
@@ -667,22 +724,26 @@ struct SpacesBar: View {
         .contentShape(.rect)
     }
 
+    /// The frame is the button's label, not around the button: around it, the target stayed the size of the glyph.
+    private func glassArrow(_ name: String, _ symbol: String) -> some View {
+        Label(name, systemImage: symbol)
+            .labelStyle(.iconOnly)
+            .frame(width: 44, height: 44)
+            .contentShape(.circle)
+    }
+
     private var glassStrip: some View {
         let stack = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(spacing: 8))
         return GlassEffectContainer(spacing: 10) {
             stack {
-                Button("Previous Space", systemImage: "chevron.left") { onStep(-1) }
-                    .labelStyle(.iconOnly)
-                    .frame(width: 44, height: 44)
+                Button { onStep(-1) } label: { glassArrow("Previous Space", "chevron.left") }
                     .glassEffect(.regular.interactive(), in: .circle)
                     .accessibilityShowsLargeContentViewer()
                 dots
                     .padding(axis == .horizontal ? .horizontal : .vertical, axis == .horizontal ? 14 : 12)
                     .frame(width: axis == .vertical ? 44 : nil, height: axis == .horizontal ? 44 : nil)
                     .glassEffect(.regular, in: .capsule)
-                Button("Next Space", systemImage: "chevron.right") { onStep(1) }
-                    .labelStyle(.iconOnly)
-                    .frame(width: 44, height: 44)
+                Button { onStep(1) } label: { glassArrow("Next Space", "chevron.right") }
                     .glassEffect(.regular.interactive(), in: .circle)
                     .accessibilityShowsLargeContentViewer()
             }
@@ -726,6 +787,7 @@ struct GesturesHelp: View {
         ("arrow.up.left.and.arrow.down.right", "Pinch", "Zoom in on something small. Two fingers move the zoomed picture."),
         ("arrow.left.and.right", "Swipe sideways", "The next or previous Space, with Drag to Scroll off. The Spaces bar always moves between them."),
         ("keyboard", "Keys", "Type on the Mac with the iPhone's keyboard. Esc, tab, ⌃ ⌥ ⌘ ⇧ fn and the arrows ride on it; Mac Keys has the function keys, the keypad, the media keys and shortcuts."),
+        ("square.and.pencil", "Text Box", "Write or paste a longer text, edit it, then Insert it where the Mac's cursor is. In More, and beside the keys. Tap a text field on the Mac and it opens with that text, to edit live."),
     ]
 
     var body: some View {

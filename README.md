@@ -186,6 +186,10 @@ The controls, in the bar at the bottom (in a column beside the picture when the 
 | Sound | Opens the Sound sheet: Play Mac Sound on iPhone, Lip-Sync (holds the picture back to match the sound, which AirPods delay), and The Mac's Speakers (mute, volume and brightness). Muting the Mac's speakers does not silence the phone. |
 | More | A menu: Drag to Scroll, How to Control, Display (with more than one display), Quality (Data saver, Balanced or Sharp), Smooth Motion, Mission Control, Refresh Spaces, Turn Off Live Screen or Turn On Live Screen, and Mac Controls. |
 
+Tap a text field in the Mac's picture and its text opens in a text box on the phone. What you type there goes into the Mac's field, and what changes on the Mac shows in the box. It works in most Mac apps, in Safari and Chrome, and in apps built on Chromium. It does not open for passwords, terminals and code editors on a page, or for a text over 100 KB; use Keys there.
+
+For a longer text of your own, open **More ▸ Text Box**, or the pencil beside the keys: write or paste, change it anywhere, then send it to where the Mac's cursor is.
+
 Mac Controls opens the Mac's own sheet: Lock or Unlock, Display Off, a Clipboard menu (copy the Mac's clipboard to the phone, or send the phone's to the Mac), a Power menu (Wake Displays, Sleep, Restart, Shut Down), sound and brightness, Stay Awake with Lid Closed, Live Screen, and a Status list with battery, lid, load and versions. It also has Rename and Remove This Mac. The same sheet opens from More… on a Mac in the list of Macs.
 
 ## How it works
@@ -335,6 +339,8 @@ The first runs the Mac tests. The second builds the iPhone app for a simulator w
 - It is for one person's own devices on one Tailscale account. A device of another account, a tagged device, a Mac or an Android phone without the pairing token is refused.
 - The Macs run macOS 26 or later and the phone iOS 26 or later.
 - Keeping a Mac awake with the lid closed needs one admin step on that Mac, and it pauses on battery at 10% or less.
+- The lock holds what comes straight from the Mac's keyboard, mouse and trackpad. A utility on the Mac that takes those events and posts them again as its own (some key remappers and mouse tools) passes the lock, so someone at the Mac could type or click through it.
+- A Mac field opens as text on the phone only where its app lets Blackhole read and change it safely. In Chrome and apps built on Chromium the edits are typed as keys, so the app has to stay in front on the Mac.
 - The Mac app needs Screen Recording and Accessibility. Without them the picture is black and input does nothing.
 
 ## Credits and licence

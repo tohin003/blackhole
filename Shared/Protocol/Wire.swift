@@ -57,6 +57,10 @@ nonisolated public struct WireError: Codable, Sendable, Error, Hashable, Localiz
     public static let unauthorized = WireError(code: "unauthorized", message: "This Mac doesn't accept this device. Open the pairing link from the Mac's Blackhole menu.")
     /// `screen.start` without `resume`, or `screen.audio`, refused: someone stopped the capture at the Mac.
     public static let stopped = WireError(code: "stopped", message: "Screen sharing was stopped on this Mac. Start it again from the notice on the iPhone, or turn this Mac's Live Screen switch off and on in the iPhone app.")
+    /// `field.edit` refused: the Mac's text isn't the one the edit was made on. The change went out before this.
+    public static let changed = WireError(code: "changed", message: "The text on the Mac changed first.")
+    /// `field.edit` refused: the field can't be edited (any more), and nothing changed in it.
+    public static let unsupported = WireError(code: "unsupported", message: "This field on the Mac can't be edited from the iPhone.")
 }
 
 /// Method names, so both sides spell them the same way.
@@ -93,6 +97,13 @@ nonisolated public enum Method {
     public static let macClipboardSet = "mac.clipboard.set"
     /// No parameters, answered with `[TailnetPeer]`: the other Macs on the tailnet signed in as the same person.
     public static let tailnetPeers = "tailnet.peers"
+    /// The live field, on the control connection (`FieldText.swift`). `FieldFollowParams`, answered with `OKResult`.
+    public static let fieldFollow = "field.follow"
+    /// `FieldEditParams`, answered with `FieldEditResult`, or `WireError.changed` or `.unsupported`.
+    public static let fieldEdit = "field.edit"
+    /// `FieldCloseParams`, answered with `OKResult`.
+    public static let fieldClose = "field.close"
+    public static let fields: Set<String> = [fieldFollow, fieldEdit, fieldClose]
     public static let ping = "ping"
 }
 
@@ -105,6 +116,8 @@ nonisolated public enum Event {
     /// The Mac's displays and Spaces (`[DisplayInfo]`), to the phones watching, when a display's current Space changes,
     /// whoever changed it.
     public static let screenSpaces = "screen.spaces"
+    /// To a phone that follows (`field.follow`): a text field its click landed in, and what changes in it (`FieldEvent`).
+    public static let field = "field"
 }
 
 /// Binary screen frames: a 13-byte header, then JPEG bytes.

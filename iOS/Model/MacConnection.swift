@@ -14,6 +14,8 @@ final class MacConnection: Identifiable {
     /// Counts the control connections that said hello: a reconnect is a new one even when no update saw it offline.
     private(set) var connections = 0
     let client = HubClient()
+    let textBox = TextBox()
+    let liveField = LiveField()
     /// A made-up Mac (`-demo YES`): nothing connects, and requests get made-up answers (`DemoHub`).
     let isDemo: Bool
 
@@ -29,7 +31,17 @@ final class MacConnection: Identifiable {
         link = MacLink(phase: demo?.phase ?? .idle)
         hub = demo?.hub
         client.onEvent = { [weak self] event, data in self?.handle(event: event, data: data) }
-        client.onDisconnect = { [weak self] in self?.handle(.dropped) }
+        client.onDisconnect = { [weak self] in
+            self?.liveField.dropped()
+            self?.handle(.dropped)
+        }
+        liveField.hub = LiveField.Hub(
+            follow: { [weak self] in try await self?.send(Method.fieldFollow, $0) },
+            edit: { [weak self] in
+                guard let self else { throw CancellationError() }
+                return try await self.request(Method.fieldEdit, $0)
+            },
+            close: { [weak self] in try await self?.send(Method.fieldClose, $0) })
     }
 
     var id: String { record.id }
@@ -86,6 +98,7 @@ final class MacConnection: Identifiable {
         case .disconnect:
             attempt += 1
             retryTask?.cancel()
+            liveField.dropped()
             client.disconnect()
         case .retry(let delay):
             retryTask?.cancel()
@@ -132,6 +145,8 @@ final class MacConnection: Identifiable {
             if let info = try? data.decode(HubInfo.self) { hub = info }
         case Event.toast:
             if let toast = try? data.decode(ToastEvent.self) { onToast?(toast) }
+        case Event.field:
+            if let field = try? data.decode(FieldEvent.self) { liveField.received(field) }
         default:
             break
         }

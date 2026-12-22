@@ -7,10 +7,14 @@ import SwiftUI
 /// pushed in a navigation stack as the app does, upright and on its side. Nothing connects; the sheets talk to a
 /// made-up Mac (`DemoHub`). `-screenLayoutAspect 1.78` draws a wider display (the landscape overlay),
 /// `-screenLayoutStart landscape` lays it on its side at once, `-screenLayoutSheet keyboard|sound` brings up the keys or
-/// the sound sheet, `-screenLayoutSwitchesOn YES` turns on Drag to Scroll and the lock, `-screenLayoutVideo YES` shows the
+/// the sound sheet (the text box opens from More and the key strip, and what it sends is written down as an input),
+/// `-screenLayoutField "some text"` puts a text field with it in the made-up Mac's window: a tap on the picture opens it in the
+/// box, and buttons change it from the Mac's side (`-screenLayoutFieldOneLine YES`: one for a single line),
+/// `-screenLayoutDraftKB 60` starts with a long draft and a button that times typing in it, `-screenLayoutSwitchesOn YES` turns on Drag to Scroll and the lock,
+/// `-screenLayoutNoLock YES` is a hub with no lock, `-screenLayoutTitle` names the Space under the Mac's name, `-screenLayoutVideo YES` shows the
 /// picture through the video path (`VideoFeed`, `VideoSurfaceView`) with the Mac's pointer drawn here,
 /// `-screenLayoutFrameLimit 30` shows the readout as when the hub holds the frame rate down, and `-harnessReadout YES`
-/// shows what the picture sends, for the UI tests. With the live screen off, Keys asks to turn it on, as the screen
+/// shows what the picture sends, for the UI tests (`-harnessReadoutFaint YES`: out of sight, for pictures). With the live screen off, Keys asks to turn it on, as the screen
 /// does.
 struct ScreenLayoutHarness: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -42,6 +46,13 @@ struct ScreenLayoutHarness: View {
     @State private var showingMacKeys = false
     @State private var showingControls = false
     @State private var showingGestures = false
+    @State private var showingTextBox = false
+    @State private var typingInBox = false
+    @State private var fieldMac: MadeUpFieldMac?
+    /// How many of the Mac's own changes were asked for.
+    @State private var fieldChanges = 0
+    @State private var typingTimes = "not timed"
+    private let fieldText = UserDefaults.standard.string(forKey: "screenLayoutField")
     @State private var askToTurnOn = false
     @State private var barsHidden = false
     @State private var inputs: [String] = []
@@ -56,6 +67,7 @@ struct ScreenLayoutHarness: View {
     private let aspect: CGFloat
     private let image: UIImage
     private let readout = UserDefaults.standard.bool(forKey: "harnessReadout")
+    private let faint = UserDefaults.standard.bool(forKey: "harnessReadoutFaint")
     /// `-screenLayoutLive YES`: the picture, the pointer and the numbers change 60 times a second, as a busy screen's do.
     private let liveMode = UserDefaults.standard.bool(forKey: "screenLayoutLive")
     /// `-screenLayoutAsBeforeA1 YES`: as the Screen tab was before fix 5's A1, the body reads the live numbers (so it
@@ -129,10 +141,7 @@ struct ScreenLayoutHarness: View {
             Button("Open Screen") { path = [1] }
                 .navigationTitle("Macs")
                 .navigationDestination(for: Int.self) { _ in
-                    ScreenStage(landscape: landscape, aspectRatio: display.aspectRatio, zoomed: zoomed, controls: controls,
-                                stats: statsBadge, spaces: spacesBar) {
-                        pager
-                    }
+                    dock
                     .navigationTitle("Studio")
                     .navigationSubtitle(title)
                     .navigationBarTitleDisplayMode(.inline)
@@ -143,10 +152,15 @@ struct ScreenLayoutHarness: View {
                     .onPreferenceChange(StageHidesBarsKey.self) { hidden in barsHidden = hidden }
                     .background(Color.black.ignoresSafeArea())
                     .background {
-                        KeyCatcher(keyboard: keyboard, active: $keysUp, showingMacKeys: $showingMacKeys)
+                        KeyCatcher(keyboard: keyboard,
+                                   active: $keysUp, showingMacKeys: $showingMacKeys, textBox: openTextBox)
+                        HardwareKeys(keyboard: keyboard, active: !keysUp && !typingInBox)
                     }
                     .onChange(of: keysUp) { _, up in
-                        if !up {
+                        if up {
+                            showingTextBox = false
+                            mac.liveField.close()
+                        } else {
                             keyboard.releaseAll()
                             showingMacKeys = false
                         }
@@ -179,14 +193,41 @@ struct ScreenLayoutHarness: View {
         }
         // Upright, in the black above the picture; on its side, along the picture's top edge. Clear of every control.
         .overlay(alignment: .top) {
-            if readout { readoutStrip.padding(.top, landscape ? 0 : 130) }
+            // Off the very top edge on its side too: iOS 27.3 gives the taps there to the system, not to the buttons.
+            if readout {
+                VStack(spacing: 2) {
+                    readoutStrip
+                    if fieldText != nil { fieldStrip }
+                    if UserDefaults.standard.integer(forKey: "screenLayoutDraftKB") > 0 { typingStrip }
+                }
+                .padding(.top, landscape ? 24 : 130)
+                // For pictures: out of sight, and still there for the tests (nearly transparent, taps fell through it).
+                .foregroundStyle(faint ? AnyShapeStyle(.clear) : AnyShapeStyle(.primary))
+                .tint(faint ? .clear : nil)
+            }
         }
         .task {
             keyboard.send = { record($0) }
+            mac.liveField.mayOpen = {
+                !keysUp && !showingControls && !showingGestures && !askToTurnOn && (!showingTextBox || mac.textBox.isIdle)
+            }
+            if let fieldText {
+                let made = MadeUpFieldMac(mac.liveField, text: fieldText.replacingOccurrences(of: "\\n", with: "\n"),
+                                          delay: .milliseconds(30))
+                made.field.multiline = !UserDefaults.standard.bool(forKey: "screenLayoutFieldOneLine")
+                fieldMac = made
+            }
+            mac.liveField.follow()
             let defaults = UserDefaults.standard
+            let kilobytes = defaults.integer(forKey: "screenLayoutDraftKB")
+            if kilobytes > 0 {
+                let line = String(repeating: "words ", count: 10) + "end\n"
+                mac.textBox.text = String(repeating: line, count: kilobytes * 1024 / line.utf8.count)
+            }
             _ = follower.received(spaces)
             if defaults.bool(forKey: "screenLayoutResetSmooth") { smooth = false }
             if liveMode { live.start(feed: feed, base: stats) }
+            if defaults.bool(forKey: "screenLayoutNoLock") { privacy = nil }
             if defaults.bool(forKey: "screenLayoutSwitchesOn") {
                 scrollMode = true
                 privacy = true
@@ -207,6 +248,16 @@ struct ScreenLayoutHarness: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { OrientationLock.shared.standUpright() }
+        }
+    }
+
+    private var dock: some View {
+        TextBoxDock(draft: mac.textBox, live: mac.liveField, showingDraft: $showingTextBox, typing: $typingInBox,
+                    landscape: landscape, keysUp: keysUp, perform: perform, macClipboard: { "from the Mac" }) {
+            ScreenStage(landscape: landscape, aspectRatio: display.aspectRatio, zoomed: zoomed, controls: controls,
+                        stats: statsBadge, spaces: spacesBar) {
+                pager
+            }
         }
     }
 
@@ -257,11 +308,94 @@ struct ScreenLayoutHarness: View {
                        showSound: { showingControls = true },
                        showMac: nil,
                        showGestures: { showingGestures = true },
+                       showTextBox: openTextBox,
                        missionControl: {},
                        refreshSpaces: {})
     }
 
+    private func openTextBox() {
+        keyboard.releaseAll()
+        keysUp = false
+        mac.liveField.close()
+        showingTextBox = true
+        typingInBox = true
+        mac.textBox.askForKeyboard()
+    }
+
+    private func perform(_ step: TextBox.Step) {
+        switch step {
+        case .clipboard: inputs.append("clipboard")
+        case .paste: inputs.append("paste")
+        case .pressReturn: inputs.append(fieldMac.map { "return after \($0.field.text)" } ?? "return")
+        case .type: inputs.append("type")
+        }
+    }
+
+    /// As the screen: what was typed in the field goes before the click.
+    private func click() {
+        guard let fieldMac else { return }
+        Task {
+            await mac.liveField.willClick()
+            if !fieldMac.field.isGone { fieldMac.click() }
+        }
+    }
+
+    /// Times letters typed in the middle of the box's text, each with the layout it causes, and a change of the height.
+    private var typingStrip: some View {
+        HStack(spacing: 8) {
+            Button("Time Typing") {
+                guard let view = UIResponder.currentFirstResponder as? UITextView else { return typingTimes = "no text view" }
+                view.selectedRange = NSRange(location: view.textStorage.length / 2, length: 0)
+                view.scrollRangeToVisible(view.selectedRange)
+                Task {
+                    var times: [Double] = []
+                    for _ in 0..<20 {
+                        let start = ContinuousClock.now
+                        view.insertText("x")
+                        view.window?.layoutIfNeeded()
+                        CATransaction.flush()
+                        times.append((ContinuousClock.now - start) / .milliseconds(1))
+                        try? await Task.sleep(for: .milliseconds(30))
+                    }
+                    let sorted = times.sorted()
+                    typingTimes = String(format: "typing median %.1f worst %.1f ms", sorted[10], sorted[19])
+                }
+            }
+            Text(typingTimes).accessibilityIdentifier("typingTimes")
+        }
+        .font(.caption2.monospaced())
+        .background(.background.opacity(faint ? 0 : 0.8))
+    }
+
+    /// The made-up Mac's text field, from its side.
+    private var fieldStrip: some View {
+        HStack(spacing: 8) {
+            Button("Mac Types") {
+                fieldChanges += 1
+                if let fieldMac { fieldMac.change(to: "M\(fieldChanges) " + fieldMac.field.text) }
+            }
+            Button("Mac Adds Lines") {
+                if let fieldMac { fieldMac.change(to: fieldMac.field.text + "\none\ntwo\nthree") }
+            }
+            Button("Field Goes") { fieldMac?.goes() }
+            Button("Link Drops") { fieldMac?.drop() }
+            TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+                Text(fieldMac?.field.text ?? "").accessibilityIdentifier("macField")
+            }
+            .allowsHitTesting(false)
+        }
+        .lineLimit(1)
+        .fixedSize()
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .clipped()
+        .dynamicTypeSize(.small)
+        .font(.caption2.monospaced())
+        .padding(.horizontal, 6)
+        .background(.background.opacity(faint ? 0 : 0.8))
+    }
+
     private var title: String {
+        if let asked = UserDefaults.standard.string(forKey: "screenLayoutTitle") { return asked }
         let space = spaces.first { $0.id == follower.page } ?? spaces[0]
         return space.title ?? "Desktop \(space.index + 1)"
     }
@@ -272,7 +406,9 @@ struct ScreenLayoutHarness: View {
 
     private func record(_ input: ScreenInputParams) {
         switch input.action {
-        case .click: inputs.append("click \(input.clickCount ?? 1)")
+        case .click:
+            inputs.append("click \(input.clickCount ?? 1)")
+            click()
         case .keyDown, .keyUp: inputs.append("\(input.action.rawValue) \(input.keyCode ?? 0)")
         case .scroll: inputs.append((input.dy ?? 0) < 0 ? "scroll down" : (input.dy ?? 0) > 0 ? "scroll up" : "scroll sideways")
         default: inputs.append(input.action.rawValue)
@@ -349,7 +485,7 @@ struct ScreenLayoutHarness: View {
         .dynamicTypeSize(.small)
         .font(.caption2.monospaced())
         .padding(.horizontal, 6)
-        .background(.background.opacity(0.8))
+        .background(.background.opacity(faint ? 0 : 0.8))
     }
 
     /// The picture as the video path shows it: the image as a decoded frame (BGRA, IOSurface-backed, as the decoder
@@ -391,6 +527,18 @@ struct ScreenLayoutHarness: View {
         return feed
     }
 }
+extension UIResponder {
+    private static weak var found: UIResponder?
+
+    fileprivate static var currentFirstResponder: UIResponder? {
+        found = nil
+        UIApplication.shared.sendAction(#selector(noteFirstResponder), to: nil, from: nil, for: nil)
+        return found
+    }
+
+    @objc private func noteFirstResponder() { UIResponder.found = self }
+}
+
 /// The harness's busy screen (`-screenLayoutLive YES`): 60 times a second the numbers change, the picture is shown again
 /// and the pointer moves, as with a video or a scroll on the Mac.
 @Observable

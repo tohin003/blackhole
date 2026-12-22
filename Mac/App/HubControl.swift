@@ -125,6 +125,7 @@ extension Hub {
         tookOver = false
         if wasHub {
             MacInput.mac.letGo()
+            liveField.letGo()
             curtain.hide()
         }
         // Read here: `power` starts with the hub, and a copy still starting may quit too.

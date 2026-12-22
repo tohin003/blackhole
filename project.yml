@@ -130,6 +130,9 @@ targets:
       - path: Mac/Screen/MouseDrag.swift
       - path: Mac/Screen/HeldKeys.swift
       - path: Mac/Screen/MacInput.swift
+      - path: Mac/Screen/FocusedField.swift
+      - path: Mac/Screen/FieldFollower.swift
+      - path: Mac/Screen/FieldWriter.swift
       - path: Mac/Screen/CaptureRecovery.swift
       - path: Mac/Support/FolderWatch.swift
       - path: Mac/Support/HubTakeover.swift

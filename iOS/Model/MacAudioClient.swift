@@ -10,7 +10,8 @@ import UIKit
 /// concealed when one is lost (`OpusPlayback`). Otherwise, or if UDP doesn't answer within a second, AAC comes over the
 /// WebSocket: AAC-ELD in 10 ms packets with each one's capture time from a hub of step 2 on, AAC-LC without from an
 /// older one. Either way `SoundOutput` plays it, with a buffer that follows the measured jitter from the path's floor
-/// and steers by playing 1–2% faster or slower, and that keeps the sound from getting ahead of the picture.
+/// and steers by playing 1–2% faster or slower, and that keeps the sound from getting ahead of the picture. Where UDP
+/// has worked and then failed, it is tried again later (`UDPReturn`).
 @Observable
 final class MacAudioClient {
     private(set) var playing = false
@@ -24,8 +25,9 @@ final class MacAudioClient {
     @ObservationIgnored private var output: SoundOutput?
     @ObservationIgnored private var decoder: MacAudioDecoder?
     @ObservationIgnored private var opus: OpusPlayback?
-    /// UDP failed lately: ask for AAC straight away until then.
-    @ObservationIgnored private var udpRetryAfter = ContinuousClock.now
+    @ObservationIgnored private var udpReturn = UDPReturn()
+    /// When a connection was last left to change path: the next output's first sound is no new start.
+    @ObservationIgnored private var switched: ContinuousClock.Instant?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     /// `mac.clock` requests in flight on the AAC connection: id → when sent.
     @ObservationIgnored private var clockRequests: [Int: Int64] = [:]
@@ -63,7 +65,7 @@ final class MacAudioClient {
         var failures = 0
         while attempt == generation {
             do {
-                // UDP failed while playing: AAC over the WebSocket at once.
+                // UDP failed while playing, or is due another try: connect again at once.
                 if try await listen(settings: settings, host: host, attempt: attempt) { continue }
                 failures = 0
             } catch {
@@ -84,8 +86,8 @@ final class MacAudioClient {
         return !["screen_off", "screen_recording", "bad_request", "version", WireError.stopped.code].contains(wire.code)
     }
 
-    /// One connection, from hello until it ends. True when it ended because UDP failed, so the next one should start
-    /// at once (on AAC).
+    /// One connection, from hello until it ends. True when it ended to change path (UDP failed, or is due another
+    /// try), so the next one should start at once.
     private func listen(settings: HubSettings, host: String, attempt: Int) async throws -> Bool {
         guard let url = URL(string: "ws://\(host.contains(":") ? "[\(host)]" : host):\(settings.port)/") else {
             throw WireError.failed("The Mac's address isn't valid.")
@@ -107,7 +109,8 @@ final class MacAudioClient {
         let _: HelloResult = try await call(task, Method.hello,
                                             HelloParams(channel: "audio", device: UIDevice.current.name,
                                                         token: settings.token.isEmpty ? nil : settings.token, platform: "iOS"))
-        let transport = await openTransport(task)
+        let asking = udpReturn.mayAsk(at: .now)
+        let transport = asking ? await openTransport(task) : nil
         let format: MacAudioFormat
         do {
             // AAC-ELD with capture times if the hub has them; an older hub ignores the ask and sends AAC-LC.
@@ -128,6 +131,8 @@ final class MacAudioClient {
             transport.client.close()
             try? await send(task, Method.screenTransport, ScreenTransportParams(versions: [], network: .other))
         }
+        // Asked for UDP, and here is AAC: that try failed.
+        if asking { udpReturn.failed(at: .now) }
         try startPlayback(format)
         error = nil
         playing = true
@@ -151,6 +156,10 @@ final class MacAudioClient {
                 break
             }
             if timed { askClockIfDue(task) }
+            if udpReturn.goBack(at: .now) {
+                switched = .now
+                return true
+            }
         }
         return false
     }
@@ -197,7 +206,6 @@ final class MacAudioClient {
     /// Asks for UDP and says hello on it; nil (AAC, then) for an older hub, one without UDP, or no answer within a
     /// second.
     private func openTransport(_ task: URLSessionWebSocketTask) async -> Transport? {
-        guard ContinuousClock.now >= udpRetryAfter else { return nil }
         let network = PhoneNetworkMonitor.shared.current
         let ask = ScreenTransportParams(network: network, video: false, audio: true)
         guard let result: ScreenTransportResult = try? await call(task, Method.screenTransport, ask) else { return nil }
@@ -218,7 +226,6 @@ final class MacAudioClient {
             try await client.connect(timeout: 1)
         } catch {
             try? await send(task, Method.screenTransport, ScreenTransportParams(versions: [], network: network))
-            udpRetryAfter = .now + .seconds(60)
             return nil
         }
         return Transport(client: client, profile: result.profile, failures: failures, sink: sink)
@@ -233,6 +240,8 @@ final class MacAudioClient {
             transport.client.close()
         }
         try startOpusPlayback(profile: transport.profile)
+        udpReturn.up(at: .now)
+        defer { udpReturn.down(at: .now) }
         transport.sink.set(opus)
         error = nil
         playing = true
@@ -252,7 +261,8 @@ final class MacAudioClient {
             }
         } catch is TransportError where attempt == generation {
             // The session went quiet or its socket failed: AAC over the WebSocket for a while.
-            udpRetryAfter = .now + .seconds(30)
+            udpReturn.failed(at: .now)
+            switched = .now
             return true
         }
         return false
@@ -307,10 +317,16 @@ final class MacAudioClient {
         try? session.setPreferredIOBufferDuration(Self.ioBufferDuration)
         try session.setActive(true)
         let output = SoundOutput(format: format, floorMs: floorMs)
-        output.onSoundStart = { [weak self] in Task { @MainActor in self?.soundStarts += 1 } }
+        output.onSoundStart = { [weak self] in Task { @MainActor in self?.soundStarted() } }
         try output.start()
         self.output = output
         observe(output.audioEngine)
+    }
+
+    private func soundStarted() {
+        // A new output hears the sound that was already playing as starting.
+        if let switched, ContinuousClock.now - switched < .seconds(SoundStartDetector().pause) { return }
+        soundStarts += 1
     }
 
     private func stopPlayback() {
@@ -348,6 +364,44 @@ final class MacAudioClient {
         try? AVAudioSession.sharedInstance().setActive(true)
         output.restart()
         opus?.rebuffer()
+    }
+}
+
+/// When to ask for UDP again, and for the sound when to leave AAC to do it. Each failure doubles the wait, up to 5
+/// minutes, from 30 s for the sound and 2 s for the picture (`ScreenClient`), which gaps nothing to try; a session that held for a minute starts it over.
+nonisolated struct UDPReturn {
+    typealias Instant = ContinuousClock.Instant
+    private let firstWait: Duration
+    private var wait: Duration
+    private var worked = false
+    private var upSince: Instant?
+    private var notBefore: Instant?
+
+    init(firstWait: Duration = .seconds(30)) { (self.firstWait, wait) = (firstWait, firstWait) }
+
+    func mayAsk(at now: Instant) -> Bool { notBefore.map { now >= $0 } ?? true }
+
+    /// Whether to end an AAC connection to try UDP: never where it hasn't worked, which would gap the sound for nothing.
+    func goBack(at now: Instant) -> Bool { worked && mayAsk(at: now) }
+
+    mutating func up(at now: Instant) {
+        worked = true
+        upSince = now
+    }
+
+    mutating func down(at now: Instant) {
+        if let upSince, now - upSince >= .seconds(60) { wait = firstWait }
+        upSince = nil
+    }
+
+    /// Returns how long to wait before the next try.
+    @discardableResult
+    mutating func failed(at now: Instant) -> Duration {
+        down(at: now)
+        let due = wait
+        notBefore = now + due
+        wait = min(wait * 2, .seconds(300))
+        return due
     }
 }
 

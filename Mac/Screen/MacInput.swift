@@ -18,16 +18,33 @@ final class MacInput: @unchecked Sendable {
     // On `queue`:
     private var keys = HeldKeys()
     private var drag: MouseDragSession!
-    /// Each step waiting to be posted, with the phone it came from (nil: the hub's own).
-    private var backlog: [(step: InputStep, received: UInt64?, phone: UUID?)] = []
+    /// What waits for its turn, with the phone it came from (nil: the hub's own). `click`: part of a phone's click.
+    private struct Waiting {
+        enum What {
+            case step(InputStep)
+            /// See `turn(for:limit:_:)`.
+            case turn(Duration, (InputTurn) -> Void)
+        }
+        var what: What
+        var received: UInt64?
+        var phone: UUID?
+        var click = false
+    }
+    private var backlog: [Waiting] = []
     /// An event's hold is running: the backlog waits for it.
     private var holding = false
     /// When the input being applied arrived, for the first event it posts.
     private var arrival: UInt64?
     /// The phone whose input is being applied.
     private var source: UUID?
+    /// The input being applied is a click.
+    private var clicking = false
+    /// The turn under way (`turn(for:limit:_:)`).
+    private var turn: InputTurn?
     /// Told when a phone starts or stops holding keys (`watchHolding`).
     private var onHolding: ((UUID, Bool) -> Void)?
+    /// Told when a phone's click has been posted (`watchClicks`).
+    private var onClick: ((UUID, CGPoint) -> Void)?
 
     /// The most text one `type` may carry, in Unicode scalars: at 4 ms a character it takes four seconds, and every
     /// phone's input waits behind it.
@@ -95,14 +112,30 @@ final class MacInput: @unchecked Sendable {
         queue.sync { onHolding = handler }
     }
 
+    /// `handler` is told, on the queue, once a phone's own left click has been posted, and where. Not of its drags.
+    func watchClicks(_ handler: @escaping (UUID, CGPoint) -> Void) {
+        queue.sync { onClick = handler }
+    }
+
+    /// A stretch of the queue for something that takes a while, such as an edit in a text field: `work` starts, on the
+    /// queue, once everything that came before is posted, and what comes after waits until it calls `end()`, `limit` at
+    /// the longest. Dropped if the phone leaves before its turn comes.
+    func turn(for phone: UUID, limit: Duration, _ work: @escaping (InputTurn) -> Void) {
+        queue.async {
+            self.backlog.append(Waiting(what: .turn(limit, work), phone: phone))
+            self.drain()
+        }
+    }
+
     /// The hub is quitting: what is pressed comes up now, before the process ends, and nothing else waiting is posted.
     func letGo() {
         queue.sync {
+            turn?.isOver = true
             drag.interrupt()
             for phone in Array(keys.held.keys) { enqueue(keys.left(phone).map { InputStep(event: $0) }) }
             dropWaiting { _ in true }
             // What's left are releases: they go now, without the gaps a hold would leave.
-            for entry in backlog { poster(entry.step.event) }
+            for case let .step(step) in backlog.map(\.what) { poster(step.event) }
             backlog = []
         }
     }
@@ -126,6 +159,7 @@ final class MacInput: @unchecked Sendable {
         defer {
             arrival = nil
             source = nil
+            clicking = false
             if (keys.held[phone] != nil) != wasHolding { onHolding?(phone, !wasHolding) }
         }
         let flags = keys.flags(of: phone)
@@ -150,13 +184,14 @@ final class MacInput: @unchecked Sendable {
         default:
             // A drag still under way (its end got lost) ends before anything else happens.
             drag.interrupt()
+            clicking = input.action == .click || input.action == .doubleClick
             enqueue(InputInjector.steps(for: input, held: flags))
         }
     }
 
     fileprivate func enqueue(_ steps: [InputStep]) {
         for step in steps {
-            backlog.append((step, arrival, source))
+            backlog.append(Waiting(what: .step(step), received: arrival, phone: source, click: clicking))
             arrival = nil
         }
         drain()
@@ -168,7 +203,7 @@ final class MacInput: @unchecked Sendable {
         var unpressed: [Pressed: Int] = [:]
         backlog = backlog.filter { entry in
             guard drop(entry.phone) else { return true }
-            guard let press = entry.step.event.press else { return false }
+            guard case let .step(step) = entry.what, let press = step.event.press else { return false }
             if press.down {
                 unpressed[press.pressed, default: 0] += 1
                 return false
@@ -181,17 +216,59 @@ final class MacInput: @unchecked Sendable {
 
     private func drain() {
         while !holding, !backlog.isEmpty {
-            let (step, received, _) = backlog.removeFirst()
-            poster(step.event)
-            if let received { times?.record(.input, since: received) }
-            guard step.hold > .zero else { continue }
-            holding = true
-            after(step.hold) { [self] in
-                holding = false
-                drain()
+            let entry = backlog.removeFirst()
+            switch entry.what {
+            case let .step(step):
+                poster(step.event)
+                if let received = entry.received { times?.record(.input, since: received) }
+                if entry.click, let phone = entry.phone, case let .mouse(.leftMouseUp, point, _, _, _) = step.event {
+                    onClick?(phone, point)
+                }
+                guard step.hold > .zero else { continue }
+                holding = true
+                after(step.hold) { [self] in
+                    holding = false
+                    drain()
+                }
+            case let .turn(limit, work):
+                holding = true
+                let turn = InputTurn(input: self)
+                self.turn = turn
+                after(limit) { [self] in end(turn) }
+                work(turn)
             }
         }
     }
+
+    fileprivate func end(_ turn: InputTurn) {
+        guard !turn.isOver else { return }
+        turn.isOver = true
+        self.turn = nil
+        holding = false
+        drain()
+    }
+
+    fileprivate func post(_ events: [InputEvent], in turn: InputTurn) -> Bool {
+        queue.sync {
+            guard !turn.isOver else { return false }
+            events.forEach(poster)
+            return true
+        }
+    }
+}
+
+/// A phone's turn on the input queue (`MacInput.turn`), for work that runs on another queue.
+final class InputTurn: @unchecked Sendable {
+    private let input: MacInput
+    /// On the input queue.
+    fileprivate(set) var isOver = false
+
+    fileprivate init(input: MacInput) { self.input = input }
+
+    /// Posts these at once, together; false when the turn is over, and then none of them.
+    func post(_ events: [InputEvent]) -> Bool { input.post(events, in: self) }
+
+    func end() { input.queue.async { self.input.end(self) } }
 }
 
 /// What a press and its release have in common.

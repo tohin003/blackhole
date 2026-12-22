@@ -41,6 +41,7 @@ struct ScreenControls {
     /// The Mac's own sheet (power, clipboard, stay awake, permissions); nil where there's none (the layout harness).
     var showMac: (() -> Void)?
     var showGestures: () -> Void
+    var showTextBox: () -> Void
     var missionControl: () -> Void
     var refreshSpaces: () -> Void
 
@@ -108,6 +109,7 @@ struct ScreenControls {
     @ViewBuilder private var options: some View {
         let _ = RenderCount.tick("menu")
         Section {
+            Button("Text Box", systemImage: "square.and.pencil", action: showTextBox)
             Toggle("Drag to Scroll", systemImage: "scroll", isOn: $scrollMode)
             Button("How to Control", systemImage: "hand.tap", action: showGestures)
         }

@@ -16,7 +16,7 @@ The phone opens WebSocket connections to the Mac, each starting with `hello`. `H
 
 | `channel` | Used for |
 |---|---|
-| `control` | Requests, the `hub` event, toasts. The "main" connection. |
+| `control` | Requests, the `hub` event, toasts, the live field (`field.*`). The "main" connection. |
 | `screen` | The live picture (binary messages), `screen.start`, `screen.feedback`, `screen.viewport`, `screen.transport`. |
 | `audio` | The Mac's sound: `screen.audio` and the sound messages. |
 
@@ -42,6 +42,8 @@ An error is `{code, message}`. Codes used by the Mac:
 | `screen_recording` | The Mac has not allowed Screen Recording. |
 | `screen_off` | The live screen is switched off in Blackhole. |
 | `stopped` | Someone stopped the capture at the Mac: `screen.start` without `resume` and `screen.audio` start nothing (see "When the capture stops"). The message says how to start it again. |
+| `changed` | `field.edit`: the field's text is no longer the one the edit was made on (see "The live field"). |
+| `unsupported` | `field.edit`: the field can't be followed or written any more. |
 | `no_udp` | The Mac speaks another version of the UDP transport. |
 
 Before its `hello` succeeds, a connection can send exactly one `hello` and nothing else, and at most 16 KiB (`ClientConnection.helloLimit`): the Mac reads it piece by piece and closes the connection as soon as it passes that. Any other request gets `unauthorized` and the Mac closes the connection. At most 32 connections may wait for their `hello` at once, 8 from one address. A newcomer is never turned away for it: to make room the Mac closes the oldest waiting connection of the newcomer's own address when that holds 8, otherwise of the address that holds the most (`ClientConnection.toClose`). After it, a message may be up to 1 MiB (`HubServer.maximumMessageSize`).
@@ -129,6 +131,9 @@ The Mac pushes the `hub` event to every control connection when something a phon
 | `screen.transport` | `ScreenTransportParams` | `ScreenTransportResult` | Screen or audio channel only. Asks for the picture or the sound over UDP. An empty `versions` ends it. Types are in `Shared/Transport/TransportNegotiation.swift`. |
 | `screen.audio` | `ScreenAudioParams?` | `MacAudioFormat` | Audio channel only. Starts the sound. No parameters means AAC-LC, untimed. Needs Screen Recording. Fails with `stopped` while a stop made at the Mac holds. |
 | `screen.input` | `ScreenInputParams` | `OKResult` | See below. Needs Accessibility. |
+| `field.follow` | `{enabled, field?}` | `OKResult` | Control channel only, like the next two. See "The live field". |
+| `field.edit` | `{id, base, edit}` | `{revision}` | One change to the field's text, made on revision `base`. |
+| `field.close` | `{id}` | `OKResult` | The phone's box for this field closed. |
 
 ## Input
 
@@ -150,6 +155,23 @@ Modifier keys are keys too (command 55 and 54, shift 56 and 60, option 58 and 61
 - While a connection holds keys, the Mac sends it a WebSocket ping every 2 seconds, and closes it once nothing at all (a message, a ping or a pong) came from it for 8 seconds: a phone that went quiet holding a key lets go of it within seconds. A client must answer pings (`URLSessionWebSocketTask` does by itself).
 - When the Mac app quits, every key and button a phone holds comes up first.
 - Keys do not end a live drag (option pressed during a drag belongs to it). Caps lock is held, not latched.
+
+## The live field
+
+When a phone's own click lands in a text field on the Mac, the Mac sends that phone the field's text, tells it what changes, and types the phone's edits into the field. The types are in `Shared/Protocol/FieldText.swift`, the decisions in `Mac/Screen/FieldFollower.swift`. An older Mac answers `field.follow` with `bad_request`; the phone then leaves the feature out.
+
+- `field.follow` with `enabled: true` asks for it, `false` ends it, and so does the connection closing. While no phone follows, the Mac observes nothing and has nothing switched on in any app.
+- The `field` event opens a field on the phone whose click it was: `id`, `revision`, `text`, `selection?`, `app`, `multiline`. A second click in the same field opens it again. A connection has one field open: a click in another one opens that and ends the one before, so match every event by `id`.
+- Positions and lengths are UTF-16 units. A `TextEdit` is `{start, length, text}`: `length` units from `start` replaced by `text`.
+- `revision` goes up by one with each change, whoever made it. A change on the Mac or by another phone comes as an event with `edit`, made on the revision before. An edit the Mac applied is not sent back to its phone: the answer's `revision` stands for it. If the app made something else of it (a phone number put in form), the difference follows as the next revision.
+- `field.edit` goes in only if `base` is the current revision and the field's text, read again just before, is still that text. Otherwise the change that happened goes out first, and then the request fails with `changed`: the phone moves its edit over that change (`TextEdit.rebased(over:)`) and sends it again.
+- `unsupported`: the edit did not go in, or only its beginning did (the keyboard moved elsewhere on the Mac while it was typed), and the field is `gone`. The phone keeps its whole text. `bad_request`: the range is not in the text or cuts a character's surrogate pair, or the edit is too large; the field stays open.
+- `gone: true` in an event: the field can't be followed any more (it closed, or the keyboard moved elsewhere).
+- After a reconnect, send `field.follow` with `field`, the `id` the box still has open. The Mac sends the opening event for it with the text of now, or `gone`.
+- An edit takes its turn with all phones' input (`screen.input`) and holds the input behind it until it has landed, for a limited time: about a second, and up to about five for the largest edit. Input sent after `field.edit` comes after it, so a `return` sends the finished text. Held modifiers do not go on it.
+- Not offered: a password (its text is never read), a field that can't be changed, a terminal, a code editor on a page (Monaco, CodeMirror), a text over 100 KB (UTF-8), and a Chromium text of about 10,000 characters, where Chromium may have cut it. Nor a field whose app does not answer what kind it is. An edit's `text` is at most 16 KB; send a larger paste in parts.
+- While the unlock window is up on a locked Mac, nothing is offered or written.
+- In a field for one line on a web page, a new line becomes a space. In a Chromium app (Chrome, Electron) a new line is typed as Shift-Return, which does not send a chat message.
 
 ## Binary messages
 
@@ -176,6 +198,7 @@ Over UDP, `screen.transport` moves the picture and the sound onto an encrypted U
 | `hub` | `HubInfo` | To every control connection when something it shows changes. |
 | `toast` | `{message, level}` | For example "Someone unlocked the Mac at its keyboard." (level `warning`). |
 | `screen.stream` | `{framesPerSecond, maxFramesPerSecond, paused?}` | To a phone watching video, when the capture's frame rate changes, and to every phone watching, video or JPEG, when the capture stops or comes back. `paused` is absent while frames flow; otherwise it says why the picture is paused, with `framesPerSecond` 0 on video (see below). A phone should show that the picture is paused rather than a frozen frame, and treat a value it does not know as paused. |
+| `field` | `FieldEvent` | To a phone that follows: its click opened a field, the field's text changed, or the field is gone. See "The live field". |
 | `screen.spaces` | `[DisplayInfo]` | To the phones watching, when a display's current Space changes, whoever changed it. |
 
 ### When the capture stops
