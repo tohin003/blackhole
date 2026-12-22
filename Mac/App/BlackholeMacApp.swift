@@ -17,6 +17,8 @@ struct BlackholeMacApp: App {
             }
         }
         .menuBarExtraStyle(.window)
+        // No ⌘Q: a program could post it with the lock up and the menu open. Quit is in the menu.
+        .commands { CommandGroup(replacing: .appTermination) {} }
     }
 }
 

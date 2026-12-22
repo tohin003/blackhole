@@ -146,7 +146,7 @@ struct MacInputTests {
         #expect(made.map { $0.getIntegerValueField(.keyboardEventKeycode) } == [55, 48, 48, 48, 48, 55].map(Int64.init))
         #expect(made.dropLast().allSatisfy { $0.flags.isSuperset(of: command) })
         #expect(made.last.map { $0.flags.isDisjoint(with: command) } == true)
-        #expect(made.allSatisfy { CurtainInput.decide($0.type, own: InputInjector.isOwn($0), unlocking: false) == .pass })
+        #expect(made.allSatisfy { CurtainInput.decide($0.type, posted: CurtainInput.isPosted($0), unlocking: false) == .pass })
     }
 
     @Test func aHeldModifierGoesOnClicksDragsAndScrolls() throws {

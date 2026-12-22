@@ -181,7 +181,7 @@ The controls, in the bar at the bottom (in a column beside the picture when the 
 |---|---|
 | Landscape (top right) | Turns the app on its side so the Mac's screen fills it. It becomes Portrait. |
 | Keys | Opens the iPhone keyboard with a row of Mac keys above it: esc, tab, ⌘ ⌥ ⌃ ⇧ and the arrows. Tap a modifier for the next key, or twice to hold it until you tap it again. Mac Keys swaps the keyboard for pages of F1–F20, Nav, Keypad, Media and Shortcuts; iPhone Keyboard swaps it back. Hide Keyboard puts the keys away. |
-| Lock | Blacks out the Mac's displays while you drive it from the phone. At the Mac, Touch ID or the password lifts it. |
+| Lock | Blacks out the Mac's displays while you drive it from the phone. Programs on the Mac, such as an AI agent, still see the real screen and can click and type. On its power adapter the Mac keeps its displays awake while locked. At the Mac, Touch ID or the password lifts it. |
 | Spaces | The arrows move between the Mac's Spaces, and the Space you are on is named under the Mac's name. With the phone on its side, dots show which one it is. With only one Space, the strip is a Mission Control button. |
 | Sound | Opens the Sound sheet: Play Mac Sound on iPhone, Lip-Sync (holds the picture back to match the sound, which AirPods delay), and The Mac's Speakers (mute, volume and brightness). Muting the Mac's speakers does not silence the phone. |
 | More | A menu: Drag to Scroll, How to Control, Display (with more than one display), Quality (Data saver, Balanced or Sharp), Smooth Motion, Mission Control, Refresh Spaces, Turn Off Live Screen or Turn On Live Screen, and Mac Controls. |

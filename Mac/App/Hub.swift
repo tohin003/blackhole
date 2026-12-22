@@ -190,8 +190,10 @@ final class Hub {
         tailnet.allowLAN = config.listenOnLAN
 
         power.onChange = { [weak self] in
-            self?.updateStayAwake()
-            self?.displaysMayBeBack()
+            guard let self else { return }
+            self.updateStayAwake()
+            self.curtain.onAC = self.power.power.onAC
+            self.displaysMayBeBack()
         }
         power.start()
         // A capture that stopped on its own (the lid closed, the display slept) starts again once a display is back.
@@ -201,6 +203,7 @@ final class Hub {
         for (center, name) in signs {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.displaysMayBeBack() }
+        curtain.onAC = power.power.onAC
             }
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil,
@@ -536,15 +539,12 @@ final class Hub {
         Task { await screen.hide(windows: curtain.windowIDs) }
     }
 
-    /// "Unlock…" in the menu. With the curtain up, its own unlock. With the lock stored but not up yet (`Retry.lock`)
-    /// there is no curtain to unlock on: the system's Touch ID or password panel, after which the stored lock goes,
-    /// so the retry stops, and a curtain that came up meanwhile goes down.
+    /// "Unlock…" in the menu, for a lock that is stored but not up yet (`Retry.lock`): with the curtain up it does
+    /// nothing (`LockMenu`), and a key or click at the Mac unlocks. There is no curtain to unlock on: the system's
+    /// Touch ID or password panel, after which the stored lock goes, so the retry stops, and a curtain that came up
+    /// meanwhile goes down.
     func unlockAtTheMac() {
-        guard tookOver else { return }
-        if curtain.isOn {
-            curtain.beginUnlocking()
-            return
-        }
+        guard tookOver, LockMenu.endsLock(curtainUp: curtain.isOn) else { return }
         Task {
             let context = LAContext()
             guard (try? await context.evaluatePolicy(.deviceOwnerAuthentication,

@@ -6,18 +6,20 @@ import OpenDirectory
 import SwiftUI
 
 /// The privacy screen (the Lock). It covers every display with a message and hides the pointer, so people near the
-/// Mac can't see what's on it, and it holds back the Mac's own mouse, trackpad and keyboard. Your phone still sees and
-/// drives everything under it, live: the streams leave the curtain's windows out, the apps under it keep drawing
-/// (macOS doesn't count it as covering them), the display stays awake while a phone watches (and sleeps as usual
-/// while none does), and the hub's clicks and keys pass. At the Mac, any key or click asks for Touch ID (or an Apple
-/// Watch) or the account password, which takes it down; for Touch ID the hub comes to the front meanwhile, then hands
-/// the Mac back. Quitting the hub takes it down (`Hub` does that); the hub puts it back when it starts again.
+/// Mac can't see what's on it, and it holds back the Mac's own mouse, trackpad and keyboard. Your phone, and any program
+/// on the Mac (an AI agent), still sees and drives everything under it, live: screen captures leave the curtain's
+/// windows out, the apps under it keep drawing (macOS doesn't count it as covering them), the display stays awake while
+/// a phone watches or the Mac is on its power adapter (and sleeps as usual otherwise), and the clicks and keys the hub
+/// and other programs post pass. At the Mac, any key or click asks for Touch ID (or an Apple Watch) or the account
+/// password, which takes it down; for Touch ID the hub comes to the front meanwhile, then hands the Mac back. Quitting
+/// the hub takes it down (`Hub` does that); the hub puts it back when it starts again.
 ///
 /// While it's up the displays' output is black as well (`PrivacyShade`), apart from while someone at the Mac unlocks:
 /// macOS doesn't keep even this window over a display while it slides from one Space to another, so each switch
 /// showed the Space for about a second. The phone's picture doesn't change: capture reads what macOS draws, before
 /// the display's transfer table.
 @MainActor
+@Observable
 final class PrivacyCurtain {
     private(set) var isOn = false
     /// Someone at the Mac unlocked it.
@@ -34,12 +36,19 @@ final class PrivacyCurtain {
     private var screens: NSObjectProtocol?
     private var idle: Task<Void, Never>?
     private var authentication: LAContext?
+    /// Counts the Touch ID checks, so an answer to one that was replaced is ignored.
+    private var check = 0
     private var misses = 0
     private var retryAfter = Date.distantPast
-    /// Keeps the display awake while it's up and a phone watches: asleep, it would stop the phone's picture.
+    /// Keeps the display awake while it's up and a phone watches or the Mac is on its power adapter: asleep, it would
+    /// stop the phone's picture and give an agent's screenshots only black.
     private var awake: IOPMAssertionID = 0
     /// A phone watches the screen.
     var watched = false {
+        didSet { updateAwake() }
+    }
+    /// The Mac is on its power adapter.
+    var onAC = false {
         didSet { updateAwake() }
     }
     /// The displays went to sleep or woke.
@@ -49,7 +58,13 @@ final class PrivacyCurtain {
     /// Brings the hub forward for Touch ID while someone at the Mac unlocks.
     private var forward: Task<Void, Never>?
     /// The app that was in front before that, which gets the Mac back afterwards.
-    private var handBackTo: NSRunningApplication?
+    private var handBackTo: NSRunningApplication? {
+        didSet { tellTap() }
+    }
+    /// The hub is asking for the front (`comeForward`).
+    private var coming = false {
+        didSet { tellTap() }
+    }
     /// The displays' output: black while it's up.
     let shade = PrivacyShade(output: SystemDisplayOutput(), fader: SystemFader(), markerPath: DisplayBlackout.markerPath)
     /// Twice a second while the displays are awake: they stay black, and the watchdog hears the main thread is alive.
@@ -59,6 +74,33 @@ final class PrivacyCurtain {
     /// The first name on the Mac's account.
     static var name: String {
         NSFullUserName().split(separator: " ").first.map(String.init) ?? NSUserName()
+    }
+
+    init() {
+        for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.tellTap()
+                    // It got the front after whoever unlocked had given up.
+                    if NSApp.isActive, !self.model.unlocking { self.handBack() }
+                }
+            }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                                          object: nil, queue: .main) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            MainActor.assumeIsolated {
+                guard let self, let app, app != NSRunningApplication.current else { return }
+                self.handBackTo = self.model.unlocking ? app : nil
+            }
+        }
+    }
+
+    /// Where posted keys go while the hub has the front for an unlock, or is about to.
+    private func tellTap() {
+        tap?.front = NSApp.isActive || coming
+            ? handBackTo.map { CurtainInput.Front(app: $0.processIdentifier, hubThere: NSApp.isActive) } : nil
     }
 
     func show() throws {
@@ -118,11 +160,11 @@ final class PrivacyCurtain {
     }
 
     private func updateAwake() {
-        let wanted = isOn && watched
+        let wanted = isOn && (watched || onAC)
         if wanted, awake == 0 {
             if IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
                                            IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                                           "Blackhole's lock is on and a phone is watching" as CFString,
+                                           "Blackhole's lock is on" as CFString,
                                            &awake) != kIOReturnSuccess {
                 awake = 0
                 Log.warn("privacy screen: couldn't keep the display awake")
@@ -155,13 +197,28 @@ final class PrivacyCurtain {
         ]
     }
 
-    /// A window over each display (again whenever displays come and go); the first one holds the unlock panel.
+    /// A window over each display (again whenever displays come and go); the first one holds the unlock panel. The old
+    /// ones go only once the new ones are up, so nothing shows in between. A Touch ID check under way starts again in
+    /// the new window: the reader stopped with the old one.
     private func cover() {
-        windows.forEach { $0.orderOut(nil) }
+        let checking = authentication != nil
+        if checking { stopTouchID() }
+        let old = windows
         windows = NSScreen.screens.enumerated().map { index, screen in
             let window = CurtainWindow(frame: screen.frame, content: CurtainView(model: model, unlockHere: index == 0))
             window.orderFrontRegardless()
             return window
+        }
+        for window in old {
+            window.orderOut(nil)
+            // Its views follow the same model: they mustn't show the new check too.
+            window.contentView = nil
+        }
+        if checking {
+            startTouchID()
+        } else if model.unlocking, let window = windows.first {
+            window.takesFocus = true
+            window.makeKeyAndOrderFront(nil)
         }
     }
 
@@ -183,7 +240,7 @@ final class PrivacyCurtain {
 
     // MARK: Unlocking
 
-    /// A key or click at the Mac, or Unlock in the menu: Touch ID or the password.
+    /// A key or click at the Mac: Touch ID or the password.
     func beginUnlocking() {
         guard isOn else { return }
         waitForIdle()
@@ -195,6 +252,14 @@ final class PrivacyCurtain {
         // Whoever is at the Mac sees the curtain and its unlock panel.
         shade.unlockingBegan()
         Log.info("privacy screen: someone at the Mac is unlocking; the displays show the curtain")
+        startTouchID()
+    }
+
+    /// Touch ID answers only the key window of the app in front: the hub comes forward first, then shows the Touch ID
+    /// view, whose appearance starts the check. Meanwhile, and if it can't, the password works.
+    private func startTouchID() {
+        stopTouchID()
+        check += 1
         let context = LAContext()
         var problem: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometricsOrCompanion, error: &problem) else {
@@ -202,84 +267,139 @@ final class PrivacyCurtain {
             return
         }
         authentication = context
-        // Touch ID answers only the app in front: the hub comes forward first, then shows the Touch ID view, whose
-        // appearance starts the check.
         forward = Task { [weak self, weak context] in
-            await self?.comeForward()
-            guard let self, let context, !Task.isCancelled, self.authentication === context, self.model.unlocking else {
+            guard let window = self?.windows.first else { return }
+            var ready = await self?.comeForward(window) ?? false
+            // It may still get there, as long as an unlock without a key pressed lasts.
+            if !ready { ready = await self?.becomesKey(window, within: .seconds(30)) ?? false }
+            guard ready, let self, let context, !Task.isCancelled, self.authentication === context, self.model.unlocking else {
                 return
             }
             self.model.touchIDReady = { [weak self, weak context] in
                 guard let self, let context, self.authentication === context else { return }
-                // Once per check, even if the view is made again (a display came or went).
                 self.model.touchIDReady = nil
-                self.evaluate(context)
+                guard TouchIDStart.next(hubActive: NSApp.isActive, windowKey: window.isKeyWindow) == .start else {
+                    Log.info("privacy screen: the curtain lost the focus before the Touch ID check: trying again")
+                    self.startTouchID()
+                    return
+                }
+                self.evaluate(context, in: window)
             }
             self.model.touchID = context
         }
     }
 
+    private func stopTouchID() {
+        forward?.cancel()
+        forward = nil
+        authentication?.invalidate()
+        authentication = nil
+        model.touchID = nil
+        model.touchIDReady = nil
+        coming = false
+    }
+
     /// Brings the hub to the front, its curtain window taking the keyboard focus (the tap still keeps every key from
     /// it), and remembers the app that was there. macOS may refuse an app in the background that asks; a click on one
-    /// of its own windows always brings an app forward, so the hub clicks its curtain once if it has to.
-    private func comeForward() async {
-        guard let window = windows.first else { return }
+    /// of its own windows always brings an app forward, so the hub clicks a spot of its own once if it has to. The
+    /// curtain itself never takes a click: the phone's and other programs' go on to the apps under it. True once the
+    /// window is key.
+    private func comeForward(_ window: CurtainWindow) async -> Bool {
+        // Whoever unlocked may have given up before this began.
+        guard !Task.isCancelled else { return false }
+        coming = true
+        defer { if !Task.isCancelled { coming = false } }
         if let front = NSWorkspace.shared.frontmostApplication, front != NSRunningApplication.current {
             handBackTo = front
         }
         window.takesFocus = true
-        // Clickable while it comes forward, so the click below lands on it, not on the app underneath. AppKit passes
-        // this to the window server a moment later, which the wait for macOS's own answer covers.
-        window.ignoresMouseEvents = false
-        defer { window.ignoresMouseEvents = true }
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
-        if await becomesActive(within: .milliseconds(300)) {
+        // Up from the start, so the window server knows it by the time of the click below.
+        let inset = (window.frame.height / 10).rounded()
+        let spot = CurtainWindow(frame: NSRect(x: window.frame.midX - 2, y: window.frame.minY + inset - 2, width: 4, height: 4),
+                                 content: Color.black)
+        spot.level = NSWindow.Level(rawValue: window.level.rawValue + 1)
+        spot.takesFocus = true
+        spot.ignoresMouseEvents = false
+        spot.orderFrontRegardless()
+        defer { spot.orderOut(nil) }
+        if await becomesKey(window, within: .milliseconds(300)) {
             Log.info("privacy screen: the hub came forward for Touch ID")
-            return
+            return true
         }
-        guard !Task.isCancelled, let display = window.displayID else { return }
+        guard !Task.isCancelled, let display = window.displayID else { return false }
         let bounds = CGDisplayBounds(display)
         let pointer = CGEvent(source: nil)?.location
-        MacInput.mac.post(InputInjector.click(at: CGPoint(x: bounds.midX, y: bounds.midY), button: .left, count: 1, flags: []))
-        let came = await becomesActive(within: .milliseconds(600))
-        window.makeKeyAndOrderFront(nil)
+        MacInput.mac.post(InputInjector.click(at: CGPoint(x: bounds.midX, y: bounds.maxY - inset), button: .left, count: 1, flags: []))
+        let came = await becomesKey(window, within: .milliseconds(600))
         // The click moved the (hidden) pointer: put it back where the phone left it.
         if let pointer { CGWarpMouseCursorPosition(pointer) }
-        Log.info("privacy screen: the hub \(came ? "came forward" : "couldn't come forward") for Touch ID after a click")
+        guard !Task.isCancelled else { return false }
+        if came {
+            Log.info("privacy screen: the hub came forward for Touch ID after a click")
+        } else {
+            Log.warn("privacy screen: the hub couldn't come forward for Touch ID after a click "
+                + "(\(Self.focus(window))): the password still works")
+        }
+        return came
     }
 
-    private func becomesActive(within limit: Duration) async -> Bool {
+    /// Waits until the hub is in front and the window is key, asking for the focus once the hub is in front.
+    private func becomesKey(_ window: CurtainWindow, within limit: Duration) async -> Bool {
         let end = ContinuousClock.now + limit
-        while !NSApp.isActive {
-            guard ContinuousClock.now < end, !Task.isCancelled else { return false }
+        while !Task.isCancelled {
+            switch TouchIDStart.next(hubActive: NSApp.isActive, windowKey: window.isKeyWindow) {
+            case .start: return true
+            case .takeFocus: window.makeKeyAndOrderFront(nil)
+            case .wait: break
+            }
+            guard ContinuousClock.now < end else { return false }
             try? await Task.sleep(for: .milliseconds(30))
         }
-        return true
+        return false
     }
 
-    /// Gives the front back to the app that had it before someone at the Mac started unlocking.
+    /// For the log.
+    private static func focus(_ window: NSWindow) -> String {
+        "hub in front: \(NSApp.isActive), window key: \(window.isKeyWindow)"
+    }
+
+    /// Gives the front back to the app that had it before someone at the Mac started unlocking. `handBackTo` clears once
+    /// that app has it.
     private func handBack() {
-        forward?.cancel()
-        forward = nil
         windows.first?.takesFocus = false
         guard let app = handBackTo else { return }
-        handBackTo = nil
-        guard NSApp.isActive, !app.isTerminated else { return }
-        NSApp.yieldActivation(to: app)
-        _ = app.activate(from: .current, options: [])
+        guard !app.isTerminated else {
+            handBackTo = nil
+            return
+        }
+        switch HandBack.next(hubActive: NSApp.isActive, unlocking: model.unlocking) {
+        case .notYet:
+            break
+        case .now:
+            NSApp.yieldActivation(to: app)
+            _ = app.activate(from: .current, options: [])
+        case .whenActive:
+            // Not for long: later on, the hub comes to the front because someone opens its menu.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                guard let self, !self.model.unlocking, !NSApp.isActive else { return }
+                self.handBackTo = nil
+            }
+        }
     }
 
     /// Starts once the Touch ID view is on screen, so the prompt is drawn there instead of in a system dialog the
     /// curtain would cover.
-    private func evaluate(_ context: LAContext) {
-        let check = ObjectIdentifier(context)
-        Log.info("privacy screen: waiting for Touch ID (hub in front: \(NSApp.isActive))")
+    private func evaluate(_ context: LAContext, in window: NSWindow) {
+        let check = self.check
+        Log.info("privacy screen: waiting for Touch ID (\(Self.focus(window)))")
         context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometricsOrCompanion,
                                localizedReason: "turn off the privacy screen") { [weak self] success, error in
             let reason = (error as NSError?).map { "\($0.code): \($0.localizedDescription)" } ?? "no reason given"
             Task { @MainActor [weak self] in
-                guard let self, let current = self.authentication, ObjectIdentifier(current) == check else { return }
+                guard let self, self.authentication != nil, self.check == check else { return }
                 if success {
                     Log.info("privacy screen: Touch ID matched")
                     self.unlocked()
@@ -368,12 +488,9 @@ final class PrivacyCurtain {
     private func stopUnlocking() {
         idle?.cancel()
         idle = nil
-        authentication?.invalidate()
-        authentication = nil
-        handBack()
-        model.touchID = nil
-        model.touchIDReady = nil
+        stopTouchID()
         model.unlocking = false
+        handBack()
         model.password = ""
         model.message = nil
         model.checking = false
@@ -426,6 +543,7 @@ final class CurtainTap: @unchecked Sendable {
     private var port: CFMachPort?
     private var loop: CFRunLoop?
     private var holdingKeys = false
+    private var frontApp: CurtainInput.Front?
     private let onWake: @Sendable () -> Void
     private let onKey: @Sendable (CurtainKey) -> Void
 
@@ -438,6 +556,12 @@ final class CurtainTap: @unchecked Sendable {
     var unlocking: Bool {
         get { lock.withLock { holdingKeys } }
         set { lock.withLock { holdingKeys = newValue } }
+    }
+
+    /// Where posted keys go while the hub has the front for an unlock; nil: they pass.
+    var front: CurtainInput.Front? {
+        get { lock.withLock { frontApp } }
+        set { lock.withLock { frontApp = newValue } }
     }
 
     /// Starts holding input; false if macOS refuses the tap (it needs Accessibility).
@@ -484,8 +608,16 @@ final class CurtainTap: @unchecked Sendable {
             if let port = lock.withLock({ self.port }) { CGEvent.tapEnable(tap: port, enable: true) }
             return Unmanaged.passUnretained(event)
         }
-        switch CurtainInput.decide(type, own: InputInjector.isOwn(event), unlocking: unlocking) {
+        let forTheMac = CurtainInput.isForTheMac(event.getIntegerValueField(.keyboardEventKeycode), event.flags)
+        switch CurtainInput.decide(type, posted: CurtainInput.isPosted(event), unlocking: unlocking,
+                                   front: CurtainInput.isDelivered(event) ? nil : front, forTheMac: forTheMac) {
         case .pass:
+            return Unmanaged.passUnretained(event)
+        case .deliver(let app):
+            CurtainInput.delivery(of: event)?.postToPid(app)
+            return nil
+        case .passAndDeliver(let app):
+            CurtainInput.delivery(of: event)?.postToPid(app)
             return Unmanaged.passUnretained(event)
         case .swallow:
             return nil
@@ -506,7 +638,7 @@ private func curtainTapCallback(proxy: CGEventTapProxy, type: CGEventType, event
 }
 
 /// A borderless window over one display, above everything (the menu bar and the Dock too) and on every Space. Clicks
-/// go through it, so the phone's land on the apps underneath.
+/// go through it, so the phone's and other programs' land on the apps underneath.
 private final class CurtainWindow: NSWindow {
     init(frame: NSRect, content: some View) {
         super.init(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -519,6 +651,11 @@ private final class CurtainWindow: NSWindow {
         // they're told they're hidden, and browsers, Electron apps and some terminals stop drawing (a frozen picture
         // on the phone). Marking it not opaque isn't enough: only the window's alpha counts.
         alphaValue = 0.99999
+        // Left out of every screen capture: an agent's screenshots show what's under it. The window server still lists
+        // it, which `isOnScreen` and the streams' own exclusion rely on.
+        sharingType = .none
+        // Hiding the hub (a posted ⌘H, or Hide Others) would uncover the Mac.
+        canHide = false
         hasShadow = false
         ignoresMouseEvents = true
         isReleasedWhenClosed = false
@@ -540,6 +677,8 @@ private final class CurtainWindow: NSWindow {
 
     override var canBecomeKey: Bool { takesFocus }
     override var canBecomeMain: Bool { false }
+    /// While it has the focus, a program's ⌘Q would otherwise reach the hub's own menu: quitting it uncovers the Mac.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool { true }
 }
 
 /// The pointer belongs to the window server: an app may hide it only while it's in front, unless it first asks to set

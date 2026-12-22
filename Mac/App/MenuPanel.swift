@@ -71,6 +71,7 @@ struct MenuPanel: View {
             Spacer()
             if hub.config.locked {
                 Button("Unlock…") { hub.unlockAtTheMac() }
+                    .disabled(!LockMenu.endsLock(curtainUp: hub.curtain.isOn))
             } else {
                 Button("Lock Now", action: lockNow)
             }
@@ -195,6 +196,7 @@ struct MenuPanel: View {
             Button("Quit", systemImage: "power") { NSApp.terminate(nil) }
                 .labelStyle(.iconOnly)
                 .help("Quit Blackhole (it starts again at your next login)")
+                .disabled(!LockMenu.endsLock(curtainUp: hub.curtain.isOn))
         }
         .buttonStyle(.borderless)
     }
