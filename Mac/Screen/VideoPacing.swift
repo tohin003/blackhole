@@ -12,6 +12,7 @@ import Foundation
 ///   encoder: HEVC's low-latency encoder lets an unacknowledged one go after about 12 frames.
 /// - A skip cuts the bitrate by 30% (not below 0.5 Mbit/s); every 2 s without one raises it by 10%, up to the bitrate
 ///   asked for.
+/// - Over a WebSocket, an ask above 10 Mbit/s counts as half (`webSocketLimit`).
 /// - A phone whose frames go over UDP is paced by its own transport instead (`admit(_:to:now:send:)`): the transport
 ///   takes or refuses each frame, and its congestion control sets that phone's bitrate, so a refusal is a skip without
 ///   the cut.
@@ -39,6 +40,9 @@ struct VideoPacing {
     /// The most a phone may ask for: far above any link here, and far enough below Int's range that raising the
     /// bitrate by `raise` can't overflow it.
     static let highestBitrate = 1_000_000_000
+    /// A larger ask is for UDP, whose transport finds what the link carries. A WebSocket finds out by filling the link
+    /// until a frame is skipped, so it runs at half: Balanced (12) at 6 Mbit/s and Sharp (20) at 10.
+    static let highestWholeWebSocketAsk = 10_000_000
     static let backlogSeconds = 0.035
     static let smallestBacklog = 16 * 1024
     static let cut = 0.7
@@ -56,6 +60,8 @@ struct VideoPacing {
 
     private struct Viewer {
         var waiting: Waiting = .keyframe
+        /// Until a frame went to it over UDP.
+        var overWebSocket = true
         var since: ContinuousClock.Instant
         /// The newest refresh or keyframe it was sent, when, how long it may take to show in the phone's feedback, and
         /// (over UDP) how long it takes just to arrive.
@@ -77,8 +83,11 @@ struct VideoPacing {
         }
     }
 
-    private(set) var bitrate: Int
+    /// What the encoder may use: `steps`, within a WebSocket's limit while a phone is on one.
+    var bitrate: Int { min(steps, limit) }
     private(set) var target: Int
+    /// The bitrate as skips cut it and calm raises it.
+    private var steps: Int
     private var viewers: [UUID: Viewer] = [:]
     /// Tokens of the frames since the last keyframe (only those can still be referred to), oldest first.
     private var tokens: [UInt32] = []
@@ -90,12 +99,14 @@ struct VideoPacing {
     private var asked: (request: Request, at: ContinuousClock.Instant)?
     private var lastCut: ContinuousClock.Instant?
     private var lastRaise: ContinuousClock.Instant
-    private var bitrateChanged = false
+    /// The bitrate `takeBitrateChange` last told of.
+    private var told: Int
 
     /// For a stream about to start: its first frame is a keyframe, as good as asked for.
     init(target: Int, now: ContinuousClock.Instant) {
         self.target = Self.allowed(target)
-        bitrate = self.target
+        steps = self.target
+        told = self.target
         lastRaise = now
         asked = (.keyframe, now)
     }
@@ -117,6 +128,16 @@ struct VideoPacing {
         (min(bitrate, targets.map(\.videoBitrate).min() ?? .max), targets.map(\.maxFramesPerSecond).min())
     }
 
+    /// The most a WebSocket runs at for a bitrate asked for.
+    static func webSocketLimit(_ asked: Int) -> Int {
+        asked > highestWholeWebSocketAsk ? asked / 2 : asked
+    }
+
+    /// The most this stream runs at, with the phones it has now.
+    private var limit: Int {
+        viewers.values.contains { $0.overWebSocket } ? Self.webSocketLimit(target) : target
+    }
+
     /// The bytes that may already be on their way to a phone for it to get another frame.
     var cap: Int {
         max(Self.smallestBacklog, Int(Double(bitrate) / 8 * Self.backlogSeconds))
@@ -130,19 +151,16 @@ struct VideoPacing {
     /// The stream (re)started at this bitrate, which is also the one asked for.
     mutating func start(at bitrate: Int, now: ContinuousClock.Instant) {
         target = Self.allowed(bitrate)
-        self.bitrate = target
+        steps = target
+        told = target
         lastCut = nil
         lastRaise = now
-        bitrateChanged = false
     }
 
     /// The bitrate asked for (the newest phone's); the current one comes down to it at once, or rises to it in steps.
     mutating func setTarget(_ newTarget: Int) {
         target = Self.allowed(newTarget)
-        if bitrate > target {
-            bitrate = target
-            bitrateChanged = true
-        }
+        steps = min(steps, target)
     }
 
     // MARK: Phones
@@ -224,6 +242,7 @@ struct VideoPacing {
     /// Whether this frame goes to this phone, given the bytes on their way to it (and how many of those are a keyframe).
     mutating func admit(_ frame: Frame, to id: UUID, backlog: Int, keyframeBacklog: Int,
                         now: ContinuousClock.Instant) -> Bool {
+        viewers[id]?.overWebSocket = true
         guard var viewer = viewers[id] else { return false }
         defer { viewers[id] = viewer }
         let fits = backlog <= cap
@@ -250,9 +269,8 @@ struct VideoPacing {
             viewer.skipped += 1
             // A keyframe still going out makes the next frames wait; that's its size, not a slow link.
             if backlog - keyframeBacklog > cap {
-                bitrate = max(Self.lowestBitrate, min(bitrate, Int(Double(bitrate) * Self.cut)))
+                steps = max(Self.lowestBitrate, min(bitrate, Int(Double(bitrate) * Self.cut)))
                 lastCut = now
-                bitrateChanged = true
             }
             return false
         }
@@ -271,6 +289,7 @@ struct VideoPacing {
         case .keyframe, .refresh:
             let usable = viewer.waiting == .keyframe ? frame.flags.contains(.keyframe) : frame.flags.contains(.refresh)
             guard usable, send() else { return false }
+            viewer.overWebSocket = false
             viewer.waiting = .none
             viewer.lastRefresh = (frame.sequence, now, grace, delivery)
             viewer.lostAtRefresh = viewer.lost
@@ -278,6 +297,7 @@ struct VideoPacing {
             return true
         case .none:
             if send() {
+                viewer.overWebSocket = false
                 if frame.flags.contains(.refresh) {
                     viewer.lastRefresh = (frame.sequence, now, grace, delivery)
                     viewer.lostAtRefresh = viewer.lost
@@ -390,13 +410,12 @@ struct VideoPacing {
     /// The new bitrate, when it changed since the last call (a skip cut it, or 2 s went by without one).
     mutating func takeBitrateChange(now: ContinuousClock.Instant) -> Int? {
         let calmSince = max(lastCut ?? lastRaise, lastRaise)
-        if bitrate < target, now - calmSince >= Self.calm {
-            bitrate = min(target, max(bitrate + 1, Int(Double(bitrate) * Self.raise)))
+        if steps < limit, now - calmSince >= Self.calm {
+            steps = min(limit, max(steps + 1, Int(Double(steps) * Self.raise)))
             lastRaise = now
-            bitrateChanged = true
         }
-        guard bitrateChanged else { return nil }
-        bitrateChanged = false
+        guard bitrate != told else { return nil }
+        told = bitrate
         return bitrate
     }
 }

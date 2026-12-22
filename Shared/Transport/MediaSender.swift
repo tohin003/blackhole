@@ -113,6 +113,11 @@ nonisolated public final class MediaSender {
     private var baseRoundTrip = WindowedMinimum(window: 10_000_000)
     /// Resent bytes over the last second, which the encoder's share leaves room for.
     private var resent = ByteWindow(span: 1_000_000)
+    /// Resends go twice above this packet loss…
+    private static let twiceAboveLoss = 0.01
+    /// …while they are under this share of the target. More means the phone asks for pieces that are only late, or the
+    /// link is slow: second copies would fill its queue.
+    private static let twiceBelowShare = 0.12
     /// Since when reports have found the sender over its congestion window.
     private var overWindowSince: Int64?
     /// A frame was refused for the congestion window since the last report.
@@ -298,7 +303,13 @@ nonisolated public final class MediaSender {
     private func handleNack(_ nack: TransportNack, now: Int64) {
         stats.nacksReceived += 1
         guard plan.nack else { return }
-        for resend in retransmits.resends(for: nack.sequences, now: now, roundTrip: currentRoundTrip) {
+        // On a link that loses packets a lost resend costs another round trip, and the frame is late: each goes twice,
+        // the second copy after the whole list. The phone drops the one it doesn't need. Not on cellular: parity already
+        // covers loss there, and its jitter has the phone ask for much that is only late.
+        let resends = retransmits.resends(for: nack.sequences, now: now, roundTrip: currentRoundTrip)
+        let twice = network != .cellular && congestion.lossRate > Self.twiceAboveLoss
+            && resent.bitrate < Self.twiceBelowShare * Double(congestion.targetBitrate)
+        for resend in twice ? resends + resends : resends {
             pacer.enqueue(.video(resend.fragment), priority: .retransmission, now: now, frameID: resend.fragment.frameID,
                           refresh: resend.fragment.flags.contains(.refresh), expires: resend.deadline)
         }

@@ -1,7 +1,7 @@
 import Foundation
 
 // How Tailscale reaches the phone decides how the hub sends: straight between the devices it can resend lost picture
-// pieces in time and push 10 Mbit/s; through a peer relay it adds light error correction; through DERP (Tailscale's
+// pieces in time and push 25 Mbit/s; through a peer relay it adds light error correction; through DERP (Tailscale's
 // shared TCP relays, often ≈2 Mbit/s and 300–500 ms round trips) it caps the rate and frame rate, leans on error
 // correction and keeps bigger buffers. The numbers live in one table, `PathProfile.table`.
 
@@ -81,10 +81,10 @@ nonisolated public struct PathProfile: Codable, Sendable, Equatable {
 
     public static let table: [PathKind: PathProfile] = [
         .direct: PathProfile(
-            path: .direct, minBitrate: 300_000, startBitrate: 3_000_000, maxBitrate: 10_000_000, maxFramesPerSecond: 60,
+            path: .direct, minBitrate: 300_000, startBitrate: 3_000_000, maxBitrate: 25_000_000, maxFramesPerSecond: 120,
             fecRatio: 0, cellularFecRatio: 0.10, maxFecRatio: 0.20, nackMaxRoundTripMs: 300,
             frameDeadlineRoundTrips: 2, frameDeadlineExtraMs: 25, frameDeadlineMinMs: 60, frameDeadlineMaxMs: 250,
-            videoQueueMs: 25, inFlightAllowanceMs: 80, audioRedundancy: 0, cellularAudioRedundancy: 1, opusBitrate: 128_000,
+            videoQueueMs: 25, inFlightAllowanceMs: 50, audioRedundancy: 0, cellularAudioRedundancy: 1, opusBitrate: 128_000,
             opusExpectedLossPercent: 2, audioBufferMs: 30, lossLow: 0.02, lossHigh: 0.10, feedbackIntervalMs: 25,
             assumedRoundTripMs: 30),
         .peerRelay: PathProfile(

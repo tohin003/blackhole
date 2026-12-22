@@ -3,8 +3,8 @@ import AppKit
 /// How many frames a second a display's video stream captures, from the bitrate the link carries (the lowest of the
 /// phones' delay-based UDP targets and the WebSocket backlog's steps) and how much of the screen moves. The frame rate
 /// gives way before the resolution does, so text stays sharp when the link is slow:
-/// - 12 Mbit/s and up: the most the stream runs at (the display's refresh rate: 120 on ProMotion);
-/// - 6 to 12: 60;
+/// - 9 Mbit/s and up: the most the stream runs at (the display's refresh rate: 120 on ProMotion);
+/// - 6 to 9: 60;
 /// - 3 to 6: 45, or 30 while the picture is busy;
 /// - under 3: 30, or 20 while the picture is busy.
 ///
@@ -19,7 +19,7 @@ struct FrameRatePolicy {
     }
 
     static let tiers = [
-        Tier(floor: 12_000_000, calm: .max, busy: .max),
+        Tier(floor: 9_000_000, calm: .max, busy: .max),
         Tier(floor: 6_000_000, calm: 60, busy: 60),
         Tier(floor: 3_000_000, calm: 45, busy: 30),
         Tier(floor: 0, calm: 30, busy: 20),

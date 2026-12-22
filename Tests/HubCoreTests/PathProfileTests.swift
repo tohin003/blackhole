@@ -43,7 +43,7 @@ struct PathProfileTests {
         let direct = PathProfile.profile(for: .direct)
         let relay = PathProfile.profile(for: .peerRelay)
         let derp = PathProfile.profile(for: .derp)
-        #expect(direct.maxBitrate == 10_000_000 && direct.maxFramesPerSecond == 60 && direct.fecRatio == 0)
+        #expect(direct.maxBitrate == 25_000_000 && direct.maxFramesPerSecond == 120 && direct.fecRatio == 0)
         #expect(relay.maxBitrate <= 5_000_000 && relay.fecRatio > 0 && relay.fecRatio < derp.fecRatio)
         #expect(derp.maxBitrate <= 2_000_000 && derp.maxFramesPerSecond <= 30 && derp.fecRatio == 0.2)
         #expect(derp.frameDeadlineMaxMs > relay.frameDeadlineMaxMs && derp.audioBufferMs > relay.audioBufferMs

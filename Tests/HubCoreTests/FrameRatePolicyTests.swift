@@ -25,15 +25,26 @@ struct FrameRatePolicyTests {
         }
     }
 
-    /// A ProMotion display: 120 when the link carries it, 60 from 6 to 12 Mbit/s.
+    /// A ProMotion display: 120 when the link carries it, 60 from 6 to 9 Mbit/s.
     @Test func aProMotionMacRunsAt120() {
         var fast = FrameRatePolicy(maximum: 120)
         #expect(settled(&fast, bitrate: 20_000_000, used: 0.5) == 120)
         var middle = FrameRatePolicy(maximum: 120)
         #expect(settled(&middle, bitrate: 8_000_000, used: 0.5) == 60)
+        // Balanced asks for 12 Mbit/s, some of which goes to sound and parity: 10% over the floor of 9 is enough.
+        #expect(policyAfterSlowLink(bitrate: 9_800_000) == 60)
+        #expect(policyAfterSlowLink(bitrate: 10_000_000) == 120)
         // What the phone asked for caps it too.
         var asked = FrameRatePolicy(maximum: 45)
         #expect(settled(&asked, bitrate: 20_000_000, used: 0.1) == 45)
+    }
+
+    /// The rate a 120 Hz display's stream comes back to at this bitrate, from a link that carried 8 Mbit/s.
+    func policyAfterSlowLink(bitrate: Int) -> Int {
+        var policy = FrameRatePolicy(maximum: 120)
+        _ = settled(&policy, bitrate: 8_000_000, used: 0.5)
+        _ = policy.update(bitrate: bitrate, used: 0.5, now: at(6_000))
+        return policy.update(bitrate: bitrate, used: 0.5, now: at(9_000))
     }
 
     /// Down after half a second, up after two, and a 10% band at each boundary.

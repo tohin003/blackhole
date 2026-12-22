@@ -117,6 +117,67 @@ struct CongestionControlTests {
         #expect(abs(try #require(carried) - 6_000_000) < 1_000, "carried in full: the probe's own rate")
     }
 
+    /// Pictures sent among a probe's packets take their share of the link: 3 Mbit/s of it here, so a probe that counted
+    /// only itself would call a 6 Mbit/s link a 3 Mbit/s one.
+    @Test func aProbeCountsThePicturesSentWithIt() throws {
+        let spec = ProbeCluster(id: 1, bitrate: 6_000_000)
+        var estimator = ProbeBitrateEstimator()
+        for index in 0..<20 {
+            let packet = PacketResult(number: UInt64(index), sendTime: Int64(index) * 800, size: 1200,
+                                      arrival: 50_000 + Int64(index) * 1_600,
+                                      probeCluster: index.isMultiple(of: 2) ? 1 : nil)
+            if packet.probeCluster != nil { estimator.add(packet, spec: spec) } else { estimator.addMedia(packet) }
+        }
+        let taken = estimator.takeEstimate()
+        #expect(abs(try #require(taken) - 5_700_000) < 1_000, "95% of the 6 Mbit/s it arrived at: \(taken ?? 0)")
+    }
+
+    /// The received rate follows a still screen's trickle turning into motion within a second; it used to stay near the
+    /// trickle for up to seven, and the target may not grow past 1.5× of it.
+    @Test func theReceivedRateCatchesUpWithMotion() throws {
+        var estimator = AcknowledgedBitrateEstimator()
+        var now: Int64 = 0
+        while now < 20_000_000 {
+            estimator.update(arrival: now, size: 700, inAlr: true)
+            now += 250_000
+        }
+        let still = estimator.bitrate
+        #expect(try #require(still) < 100_000)
+        let moving = now
+        while now < moving + 1_000_000 {
+            estimator.update(arrival: now, size: 1200, inAlr: false)
+            now += 2_400
+        }
+        let busy = estimator.bitrate
+        #expect(try #require(busy) > 3_000_000, "4 Mbit/s arrived for a second: \(busy ?? 0)")
+    }
+
+    /// After a dead spot: a probe at twice the rate, no higher than the rate before it, one a second while nothing comes
+    /// of them, and none once that rate is too old to say anything.
+    @Test func aProbeLooksForTheRateBeforeADeadSpot() throws {
+        var probes = ProbeController(maxBitrate: 25_000_000)
+        func after(_ estimate: Double, at now: Int64) -> ProbeCluster? {
+            probes.onEstimate(estimate, now: now)
+            probes.onRoom(estimate: estimate, now: now)
+            return probes.next()
+        }
+        #expect(after(8_000_000, at: 1_000_000) == nil)
+        #expect(after(6_000_000, at: 1_100_000) == nil, "an ordinary cut")
+        let first = after(1_000_000, at: 1_200_000)
+        #expect(try #require(first).bitrate == 2_000_000)
+        #expect(after(1_000_000, at: 1_500_000) == nil, "one at a time")
+        var sent: [Int64] = []
+        for step in 1...600 {
+            let now = 1_500_000 + Int64(step) * 50_000
+            if after(1_000_000, at: now) != nil { sent.append(now) }
+        }
+        #expect(zip(sent.dropFirst(), sent).allSatisfy { $0 - $1 >= 1_000_000 })
+        #expect(try #require(sent.last) <= 21_500_000, "the old rate is forgotten within 20 s")
+        #expect(after(5_000_000, at: 40_000_000) == nil)
+        let capped = after(3_000_000, at: 40_100_000)
+        #expect(try #require(capped).bitrate == 5_000_000, "no higher than the rate it had")
+    }
+
     @Test func reportsCoverEveryNumberAndKeepArrivalTimes() throws {
         var builder = FeedbackBuilder()
         var random = SeededGenerator(seed: 41)

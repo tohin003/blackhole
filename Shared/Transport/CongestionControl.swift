@@ -5,7 +5,7 @@ import Foundation
 // between groups through a trendline, and calls overuse when the slope stays above an adaptive threshold. An AIMD
 // controller turns that into a rate (multiplicative growth until the link's capacity is known, additive near it, back
 // to 85% of the delivered rate on overuse), a loss-based controller caps it when loss passes the path's threshold, and
-// probe bursts find capacity quickly at the start. Times are µs, rates bits per second.
+// probe bursts find capacity quickly at the start and after a dead spot. Times are µs, rates bits per second.
 
 /// One sent packet's fate, from the phone's feedback.
 nonisolated public struct PacketResult: Sendable, Equatable {
@@ -411,7 +411,9 @@ nonisolated struct AcknowledgedBitrateEstimator: Sendable {
         }
         // Samples below the estimate while the sender is app-limited say little about capacity.
         let scale = inAlr && sample < estimate ? 20.0 : 10.0
-        let uncertainty = scale * abs(estimate - sample) / max(estimate, 1)
+        // Against the larger of the two: measured against a still screen's trickle alone, a busy screen's samples look
+        // like noise, and the estimate stays at the trickle for seconds.
+        let uncertainty = scale * abs(estimate - sample) / max(estimate, sample, 1)
         let sampleVariance = uncertainty * uncertainty
         let predicted = variance + 5
         estimateKbps = (sampleVariance * estimate + predicted * sample) / (sampleVariance + predicted)
@@ -547,7 +549,8 @@ nonisolated public struct ProbeCluster: Sendable, Equatable {
 }
 
 /// A probe cluster's delivered rate, once 80% of it is back (WebRTC's ProbeBitrateEstimator): if it arrived clearly
-/// slower than it was sent, the path's capacity is about the arrival rate.
+/// slower than it was sent, the path's capacity is about the arrival rate. Pictures and sound sent among the probe's
+/// packets share the link with them, so they count in both rates.
 nonisolated struct ProbeBitrateEstimator: Sendable {
     nonisolated struct Cluster: Sendable {
         var firstSend = Int64.max
@@ -556,34 +559,52 @@ nonisolated struct ProbeBitrateEstimator: Sendable {
         var lastArrival = Int64.min
         var sizeLastSend = 0
         var sizeFirstArrival = 0
+        /// Everything sent from the first probe packet on, and the probe's own part of it.
         var total = 0
+        var probeBytes = 0
         var packets = 0
+
+        mutating func add(_ result: PacketResult, arrival: Int64) {
+            if result.sendTime < firstSend { firstSend = result.sendTime }
+            if result.sendTime > lastSend {
+                lastSend = result.sendTime
+                sizeLastSend = result.size
+            }
+            if arrival < firstArrival {
+                firstArrival = arrival
+                sizeFirstArrival = result.size
+            }
+            if arrival > lastArrival { lastArrival = arrival }
+            total += result.size
+        }
     }
 
     private var clusters: [UInt16: Cluster] = [:]
     private var estimate: Double?
+    /// The cluster still arriving, which other packets count towards.
+    private var arriving: UInt16?
+
+    /// A packet that isn't a probe's.
+    mutating func addMedia(_ result: PacketResult) {
+        guard let arrival = result.arrival, let id = arriving, var cluster = clusters[id],
+              result.sendTime >= cluster.firstSend else { return }
+        cluster.add(result, arrival: arrival)
+        clusters[id] = cluster
+    }
 
     mutating func add(_ result: PacketResult, spec: ProbeCluster) {
         guard let arrival = result.arrival, let id = result.probeCluster else { return }
         var cluster = clusters[id] ?? Cluster()
-        if result.sendTime < cluster.firstSend { cluster.firstSend = result.sendTime }
-        if result.sendTime > cluster.lastSend {
-            cluster.lastSend = result.sendTime
-            cluster.sizeLastSend = result.size
-        }
-        if arrival < cluster.firstArrival {
-            cluster.firstArrival = arrival
-            cluster.sizeFirstArrival = result.size
-        }
-        if arrival > cluster.lastArrival { cluster.lastArrival = arrival }
-        cluster.total += result.size
+        cluster.add(result, arrival: arrival)
+        cluster.probeBytes += result.size
         cluster.packets += 1
         clusters[id] = cluster
+        arriving = cluster.packets < spec.minPackets || cluster.probeBytes < spec.minBytes ? id : nil
         if clusters.count > 16, let oldest = clusters.keys.min(by: { SerialNumber.isBefore($0, $1) }) {
             clusters[oldest] = nil
         }
         guard Double(cluster.packets) >= Double(spec.minPackets) * 0.8,
-              Double(cluster.total) >= Double(spec.minBytes) * 0.8 else { return }
+              Double(cluster.probeBytes) >= Double(spec.minBytes) * 0.8 else { return }
         let sendInterval = cluster.lastSend - cluster.firstSend
         let receiveInterval = cluster.lastArrival - cluster.firstArrival
         guard sendInterval > 0, sendInterval <= 1_000_000, receiveInterval > 0, receiveInterval <= 1_000_000 else { return }
@@ -601,8 +622,9 @@ nonisolated struct ProbeBitrateEstimator: Sendable {
 }
 
 /// When to probe: at the start, at 3× and 6× the starting rate and then at twice whatever the path carried while it
-/// keeps carrying more; and every 5 s while the encoder sends less than allowed (an idle screen), at twice the
-/// estimate, so the estimate stays honest for the next burst of motion.
+/// keeps carrying more; every 5 s while the encoder sends less than allowed (an idle screen), at twice the
+/// estimate, so the estimate stays honest for the next burst of motion; and after a dead spot, to get back to the rate
+/// the link carried before it (`onRoom`).
 nonisolated struct ProbeController: Sendable {
     static let firstScale = 3.0
     static let secondScale = 6.0
@@ -610,6 +632,8 @@ nonisolated struct ProbeController: Sendable {
     static let furtherThreshold = 0.7
     static let waitingTimeout: Int64 = 1_000_000
     static let alrInterval: Int64 = 5_000_000
+    /// Below this share of the best recent rate, the rate counts as lost to a dead spot.
+    static let largeDrop = 0.66
 
     var maxBitrate: Double
     private var nextID: UInt16 = 1
@@ -619,6 +643,8 @@ nonisolated struct ProbeController: Sendable {
     private var probeFurtherAbove: Double?
     private var waitingSince: Int64?
     private var lastProbe: Int64?
+    /// The best rate of the last 10–20 s, negated for `WindowedMinimum`.
+    private var best = WindowedMinimum(window: 10_000_000)
 
     init(maxBitrate: Double) {
         self.maxBitrate = maxBitrate
@@ -630,6 +656,7 @@ nonisolated struct ProbeController: Sendable {
 
     /// After each estimate: probe higher while the last probe was mostly carried.
     mutating func onEstimate(_ bitrate: Double, now: Int64) {
+        best.add(-Int64(bitrate), now: now)
         if let since = waitingSince, now - since > Self.waitingTimeout {
             waitingSince = nil
             probeFurtherAbove = nil
@@ -647,6 +674,15 @@ nonisolated struct ProbeController: Sendable {
         guard limited, waitingSince == nil, queued.isEmpty,
               lastProbe.map({ now - $0 >= Self.alrInterval }) ?? true else { return }
         probe([estimate * Self.furtherScale], current: estimate, now: now)
+    }
+
+    /// After each estimate with no queue on the way. Growth alone takes half a minute from what a dead spot of a
+    /// quarter second left; a probe at twice the rate, and again while the link carries it, takes a few round trips.
+    /// On a link that stays slow the probes fail, one a second (`waitingTimeout`), until the better rate is 10–20 s old.
+    mutating func onRoom(estimate: Double, now: Int64) {
+        guard let best = best.value.map({ Double(-$0) }), estimate < Self.largeDrop * best,
+              waitingSince == nil, queued.isEmpty else { return }
+        probe([min(estimate * Self.furtherScale, best)], current: estimate, now: now)
     }
 
     mutating func next() -> ProbeCluster? {
@@ -756,6 +792,23 @@ nonisolated public final class CongestionController {
     /// encoder, so `applicationLimited` keeps the value it had. A keyframe on a still screen stays a still screen's
     /// burst; a sender that was filling its target when the link slowed stays one that was.
     private var heldBackLately = false
+    /// The current spell of being held back: when it began, and the last report in it.
+    private var heldBackSpell: (since: Int64, last: Int64)?
+    /// The one-way delay with no queue: the smallest in the last 10–20 s (the two clocks' offset is in it).
+    private var baseDelay = WindowedMinimum(window: 10_000_000)
+    /// Held back for longer than this, the sender isn't a still screen's (one keyframe is through by then).
+    static let longSpell: Int64 = 200_000
+    /// With this much queue measured, a delay that still grows is overuse before the trendline alone is sure of it. Under
+    /// a direct path's `inFlightAllowanceMs`, where frames start to be refused.
+    static let queueLimit: Int64 = 30_000
+    static let growingShare = 0.3
+    /// The most one cut takes. A dead spot delivers next to nothing for a moment; a slow link needs a few cuts, a round
+    /// trip apart.
+    static let deepestCut = 0.5
+    /// The share of a probe's result used: the pictures fill the rest of the link at once while the screen is busy, and a
+    /// little later when it isn't.
+    static let busyProbeShare = 0.75
+    static let stillProbeShare = 0.85
     /// A probe result not yet used (it came during an overuse), and the last cut made before any throughput was known.
     private var pendingProbe: Double?
     private var delivery = DeliveryRate()
@@ -813,6 +866,7 @@ nonisolated public final class CongestionController {
         probes.maxBitrate = Double(settings.maxBitrate)
         interArrival.reset()
         trendline = TrendlineEstimator()
+        baseDelay = WindowedMinimum(window: 10_000_000)
         targetBitrate = Int(lossControl.current)
     }
 
@@ -821,9 +875,19 @@ nonisolated public final class CongestionController {
         limitDetector.onSent(size, now: now)
     }
 
+    /// Whether the encoder sends less than it may, judged only on a window the network had no part in. Held back for long,
+    /// it's sending more than the link takes: that's no still screen, whatever it was before.
+    private func judgeApplicationLimit(now: Int64) {
+        if let spell = heldBackSpell, now - spell.last <= ApplicationLimitDetector.window {
+            if spell.last - spell.since > Self.longSpell { applicationLimited = false }
+        } else {
+            applicationLimited = limitDetector.update(target: Double(targetBitrate), now: now)
+        }
+    }
+
     /// A probe cluster to send now, if one is due.
     public func takeProbe(now: Int64) -> ProbeCluster? {
-        if !heldBackLately { applicationLimited = limitDetector.update(target: Double(targetBitrate), now: now) }
+        judgeApplicationLimit(now: now)
         if settings.probing { probes.onApplicationLimited(applicationLimited, estimate: Double(targetBitrate), now: now) }
         return probes.next()
     }
@@ -835,36 +899,45 @@ nonisolated public final class CongestionController {
     public func onFeedback(_ results: [PacketResult], now: Int64, standingQueue: Bool = false, heldBack: Bool = false) {
         guard !results.isEmpty else { return }
         heldBackLately = heldBack || standingQueue
+        if heldBackLately {
+            let since = heldBackSpell.flatMap { now - $0.last <= ApplicationLimitDetector.window ? $0.since : nil } ?? now
+            heldBackSpell = (since, now)
+        }
         let lost = results.reduce(0) { $0 + ($1.arrival == nil ? 1 : 0) }
         lossControl.onPackets(lost: lost, total: results.count, now: now)
         // About a second's worth of reports carries the average.
         let weight = min(1, Double(results.count) / 400)
         lossRate += (Double(lost) / Double(results.count) - lossRate) * weight
 
-        if !heldBackLately { applicationLimited = limitDetector.update(target: Double(targetBitrate), now: now) }
+        judgeApplicationLimit(now: now)
         let received = results.compactMap { result in result.arrival.map { (result, $0) } }.sorted { $0.1 < $1.1 }
         for (result, arrival) in received {
             acknowledged.update(arrival: arrival, size: result.size, inAlr: applicationLimited)
             delivery.add(arrival: arrival, size: result.size)
-            if let cluster = result.probeCluster, let spec = probes.spec(cluster) { probeEstimator.add(result, spec: spec) }
+            if let cluster = result.probeCluster, let spec = probes.spec(cluster) {
+                probeEstimator.add(result, spec: spec)
+            } else {
+                probeEstimator.addMedia(result)
+            }
             if let delta = interArrival.add(send: result.sendTime, arrival: arrival, size: result.size) {
                 trendline.update(arrivalDeltaMs: Double(delta.arrival) / 1000, sendDeltaMs: Double(delta.send) / 1000,
                                  arrivalMs: Double(arrival) / 1000)
             }
         }
-        usage = standingQueue ? .overusing : trendline.state
+        usage = standingQueue || queueGrows(received, now: now) ? .overusing : trendline.state
         let throughput = acknowledged.bitrate
         acknowledgedBitrate = throughput.map { Int($0) }
         // A probe's measurement is kept through an overuse (often the probe's own burst) and used once it's over.
         if let fresh = probeEstimator.takeEstimate() { pendingProbe = fresh }
-        let probe = usage == .overusing ? nil : pendingProbe
+        let probe = usage == .overusing ? nil : pendingProbe.map { $0 * (applicationLimited ? Self.stillProbeShare : Self.busyProbeShare) }
         if probe != nil { pendingProbe = nil }
 
         var probed = false
         if usage == .overusing {
             if let throughput {
-                // What gets through now, if the smoothed figure hasn't caught up with it yet.
-                let measured = max(throughput, delivery.rate ?? 0)
+                // What gets through now: the smoothed figure lags behind it both ways.
+                let measured = applicationLimited ? max(throughput, delivery.rate ?? 0)
+                    : max(delivery.rate ?? throughput, aimd.current * Self.deepestCut / AimdRateControl.beta)
                 if aimd.timeToReduceFurther(now: now, throughput: measured, applicationLimited: applicationLimited) {
                     _ = aimd.update(usage: .overusing, throughput: measured, now: now,
                                     applicationLimited: applicationLimited)
@@ -883,6 +956,17 @@ nonisolated public final class CongestionController {
         if probed { lossControl.setSendBitrate(aimd.current, now: now) }
         lossControl.updateDelayLimit(aimd.current, now: now)
         targetBitrate = Int(lossControl.current)
-        if settings.probing { probes.onEstimate(Double(targetBitrate), now: now) }
+        if settings.probing {
+            probes.onEstimate(Double(targetBitrate), now: now)
+            if usage != .overusing, !heldBackLately { probes.onRoom(estimate: Double(targetBitrate), now: now) }
+        }
+    }
+
+    private func queueGrows(_ received: [(PacketResult, Int64)], now: Int64) -> Bool {
+        // The quickest packet of the report: jitter only ever adds.
+        guard let delay = received.map({ $0.1 - $0.0.sendTime }).min() else { return false }
+        baseDelay.add(delay, now: now)
+        return delay - (baseDelay.value ?? delay) > Self.queueLimit
+            && trendline.modifiedTrend > Self.growingShare * trendline.threshold
     }
 }

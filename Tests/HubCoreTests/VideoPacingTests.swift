@@ -185,6 +185,35 @@ struct VideoPacingTests {
         #expect(pacing.bitrate == 3_000_000 && pacing.takeBitrateChange(now: at(later + 1)) == 3_000_000)
     }
 
+    /// Balanced and Sharp ask for 12 and 20 Mbit/s, for UDP. A WebSocket has no rate control but its backlog, so it keeps
+    /// to the 6 and 10 it had, and an older phone's ask is taken whole. Once the frames go over UDP the whole ask counts
+    /// at once, and falling back brings the limit back.
+    @Test func aWebSocketRunsAtHalfOfALargeAsk() {
+        for (asked, limit) in [(2_000_000, 2_000_000), (6_000_000, 6_000_000), (10_000_000, 10_000_000),
+                               (12_000_000, 6_000_000), (20_000_000, 10_000_000)] {
+            var pacing = inStep(bitrate: asked)
+            #expect(pacing.bitrate == limit, "asked for \(asked)")
+            #expect(pacing.cap == VideoPacing(target: limit, now: start).cap, "and no more waits on the way")
+            _ = pacing.admit(Self.delta(2), to: phone, backlog: 99_999, keyframeBacklog: 0, now: at(10))
+            #expect(pacing.bitrate == Int(Double(limit) * VideoPacing.cut), "a skip cuts what it ran at")
+            for later in stride(from: 2_010, through: 60_010, by: 2_000) { _ = pacing.takeBitrateChange(now: at(later)) }
+            #expect(pacing.bitrate == limit, "and calm raises it no further")
+        }
+        var pacing = inStep(bitrate: 12_000_000)
+        #expect(pacing.takeBitrateChange(now: at(5)) == 6_000_000)
+        #expect(pacing.admit(Self.delta(2), to: phone, now: at(10)) { true } == true)
+        #expect(pacing.bitrate == 12_000_000 && pacing.takeBitrateChange(now: at(10)) == 12_000_000)
+        #expect(pacing.admit(Self.delta(3), to: phone, backlog: 0, keyframeBacklog: 0, now: at(20)) == true)
+        #expect(pacing.bitrate == 6_000_000)
+        // One phone on a WebSocket holds the stream it shares.
+        let other = UUID()
+        pacing.join(other, now: at(30))
+        #expect(pacing.admit(Self.delta(4), to: phone, now: at(30)) { true } == true)
+        #expect(pacing.bitrate == 6_000_000)
+        _ = pacing.leave(other)
+        #expect(pacing.bitrate == 12_000_000)
+    }
+
     /// A phone may ask for any bitrate its JSON carries (9.22e18 decodes as an Int): raising towards it by 10% a step
     /// would pass Int's range and trap. It is held to the highest instead.
     @Test func aHugeBitrateAskedForIsHeldToTheHighest() {
